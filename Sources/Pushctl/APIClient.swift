@@ -1,0 +1,75 @@
+import Foundation
+
+actor PushctlAPIClient {
+    private let configuration: PushctlConfiguration
+    private let store: PushctlStore
+    private let session: URLSession
+
+    init(configuration: PushctlConfiguration, store: PushctlStore, session: URLSession = .shared) {
+        self.configuration = configuration
+        self.store = store
+        self.session = session
+    }
+
+    func register(token: String) async throws {
+        let info = Bundle.main.infoDictionary
+        let body: [String: Any] = [
+            "user_id": store.externalUserId ?? NSNull(),
+            "platform": "ios",
+            "provider": ["type": "apns_token", "identifier": token],
+            "permission": store.permission.rawValue,
+            "device": [
+                "app_version": (info?["CFBundleShortVersionString"] as? String ?? NSNull()) as Any,
+                "os_version": operatingSystemVersion,
+                "model": "iOS",
+                "locale": Locale.preferredLanguages.first ?? "unknown",
+                "timezone": TimeZone.current.identifier,
+            ],
+        ]
+        try await request(method: "PUT", path: "installations/\(store.installationId)", body: body)
+        await flush()
+    }
+
+    func update(_ fields: [String: Any]) async throws {
+        try await request(method: "PATCH", path: "installations/\(store.installationId)", body: fields)
+    }
+
+    func report(_ type: PushctlEventType, notification: PushctlNotification) async {
+        store.enqueue(PushctlEventFactory.make(type: type, notification: notification, store: store))
+        await flush()
+    }
+
+    func flush() async {
+        for event in store.queuedEvents() {
+            guard let eventId = event["event_id"] as? String else { continue }
+            do {
+                try await request(method: "POST", path: "events", body: event)
+                store.removeEvent(id: eventId)
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func request(method: String, path: String, body: [String: Any]) async throws {
+        var request = URLRequest(url: configuration.apiURL.appendingPathComponent(path))
+        request.httpMethod = method
+        request.timeoutInterval = 15
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.setValue("Bearer \(configuration.applicationKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Pushctl-iOS/0.1.0", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw PushctlAPIError(statusCode: status, response: String(data: data, encoding: .utf8) ?? "")
+        }
+    }
+
+    private var operatingSystemVersion: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+    }
+
+}
