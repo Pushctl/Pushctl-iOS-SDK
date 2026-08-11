@@ -5,7 +5,7 @@ Pod::Spec.new do |s|
   s.license = 'MIT'
   s.homepage = 'https://github.com/Flowgistics/Pushctl-iOS-SDK'
   s.author = 'Pushctl'
-  s.source = { :git => 'https://github.com/Flowgistics/Pushctl-iOS-SDK.git', :tag => s.version.to_s }
+  s.source = { :git => 'https://github.com/Flowgistics/Pushctl-iOS-SDK.git', :tag => "v#{s.version}" }
   s.source_files = 'Sources/Pushctl/**/*.swift'
   s.ios.deployment_target = '15.0'
   s.swift_version = '6.0'
