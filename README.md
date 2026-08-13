@@ -6,9 +6,17 @@ Create a **Client** token in Pushctl for the mobile app. Never embed a Full or S
 
 ## Install
 
-GitHub does not provide a Swift package registry in GitHub Packages. The private GitHub repository and its semantic-version tags are the SwiftPM distribution channel.
+In Xcode, add `https://github.com/Pushctl/Pushctl-iOS-SDK.git` as a package dependency, select a version from `0.2.0`, and add the `Pushctl` product to your app target.
 
-In Xcode, add `https://github.com/Flowgistics/Pushctl-iOS-SDK.git` as a package dependency and select the `Pushctl` product. Xcode uses your configured GitHub account or SSH credentials to access the private repository.
+With CocoaPods, add the public pod and install it:
+
+```ruby
+pod 'Pushctl', '~> 0.2.0'
+```
+
+```shell
+pod install
+```
 
 Then initialize once in your app:
 
@@ -76,9 +84,9 @@ For self-hosting, pass `apiURL: URL(string: "https://push.example.com/api/v1")!`
 
 ## Releasing
 
-Update `Pushctl.podspec` to the intended version, then push the matching semantic-version tag. The workflow tests both SwiftPM and the iOS build before creating a GitHub release:
+Update `Pushctl.podspec` and the SDK version metadata to the intended version, then push the matching semantic-version tag. The workflow tests SwiftPM, the iOS build, and the podspec; it publishes to CocoaPods when `COCOAPODS_TRUNK_TOKEN` is configured.
 
 ```shell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```

@@ -27,11 +27,20 @@ jobs:
       - name: Verify podspec version
         run: grep -Fq "s.version = '$RELEASE_VERSION'" Pushctl.podspec
 
+      - name: Lint podspec
+        run: pod spec lint Pushctl.podspec
+
       - name: Run Swift tests
         run: swift test
 
       - name: Build for iOS
         run: xcodebuild -scheme Pushctl -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+
+      - name: Publish to CocoaPods
+        if: env.COCOAPODS_TRUNK_TOKEN != ''
+        run: pod trunk push Pushctl.podspec
+        env:
+          COCOAPODS_TRUNK_TOKEN: ${{ secrets.COCOAPODS_TRUNK_TOKEN }}
 
       - name: Create GitHub release
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
