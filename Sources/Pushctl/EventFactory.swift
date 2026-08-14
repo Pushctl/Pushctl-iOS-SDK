@@ -13,7 +13,7 @@ enum PushctlEventFactory {
             "installation_id": store.installationId,
             "type": type.rawValue,
             "occurred_at": dateFormatter.string(from: Date()),
-            "metadata": ["sdk": "ios", "sdk_version": "0.2.0"],
+            "metadata": ["sdk": "ios", "sdk_version": "0.3.0"],
         ]
     }
 

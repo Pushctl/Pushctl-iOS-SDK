@@ -16,6 +16,33 @@ public enum PushctlEventType: String, Sendable {
     case dismissed
 }
 
+public enum PushctlRegistrationStatus: String, Sendable {
+    case unregistered
+    case registering
+    case registered
+    case failed
+}
+
+public enum PushctlRegistrationError: LocalizedError, Sendable {
+    case notInitialized
+    case notRegistered
+    case timedOut
+    case remoteNotifications(Error)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notInitialized:
+            "Call Pushctl.initialize() first."
+        case .notRegistered:
+            "The installation has not been registered with Pushctl yet."
+        case .timedOut:
+            "Timed out waiting for an APNs token and confirmed Pushctl registration. Verify that the AppDelegate forwards the APNs registration callbacks."
+        case let .remoteNotifications(error):
+            "APNs registration failed: \(error.localizedDescription)"
+        }
+    }
+}
+
 public struct PushctlNotification: Sendable, Equatable {
     public let notificationId: String
     public let deliveryId: String
@@ -31,6 +58,12 @@ public struct PushctlSubscriptionState: Sendable, Equatable {
     public let externalUserId: String?
     public let permission: PushctlPermission
     public let pushToken: String?
+    public let registrationStatus: PushctlRegistrationStatus
+    public let registrationError: String?
+
+    public var isRegistered: Bool {
+        registrationStatus == .registered
+    }
 }
 
 public struct PushctlConfiguration: Sendable {

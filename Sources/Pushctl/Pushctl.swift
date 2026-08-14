@@ -11,9 +11,14 @@ public final class Pushctl {
 
     public var notificationOpened: ((PushctlNotification) -> Void)?
     public var notificationWillDisplay: ((PushctlNotification) -> Void)?
+    public var subscriptionRegistered: ((PushctlSubscriptionState) -> Void)?
+    public var registrationFailed: ((Error) -> Void)?
 
     private var store: PushctlStore?
     private var client: PushctlAPIClient?
+    private var registrationStatus: PushctlRegistrationStatus = .unregistered
+    private var lastRegistrationError: Error?
+    private var registrationWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
 #if os(iOS)
     private let notificationDelegate = PushctlNotificationDelegate()
 #endif
@@ -33,6 +38,8 @@ public final class Pushctl {
         store.save(configuration: configuration)
         self.store = store
         client = PushctlAPIClient(configuration: configuration, store: store)
+        registrationStatus = store.isRegistered ? .registered : .unregistered
+        lastRegistrationError = nil
 #if os(iOS)
         notificationDelegate.owner = self
         UNUserNotificationCenter.current().delegate = notificationDelegate
@@ -41,6 +48,9 @@ public final class Pushctl {
         Task {
             await syncPermission()
             await client?.flush()
+            if let token = store.pushToken {
+                try? await register(token: token)
+            }
         }
     }
 
@@ -60,22 +70,101 @@ public final class Pushctl {
     }
 
     public func setDeviceToken(_ token: String) {
-        guard let store, let client else { return }
+        Task {
+            try? await register(token: token)
+        }
+    }
+
+    public func register(deviceToken: Data) async throws {
+        try await register(token: deviceToken.map { String(format: "%02x", $0) }.joined())
+    }
+
+    public func register(token: String) async throws {
+        guard let store, let client else {
+            throw PushctlRegistrationError.notInitialized
+        }
+        precondition(!token.isEmpty, "token must not be empty")
+        if store.pushToken != token {
+            store.isRegistered = false
+        }
         store.pushToken = token
-        Task { try? await client.register(token: token) }
+        registrationStatus = .registering
+        lastRegistrationError = nil
+
+        do {
+            try await client.register(token: token)
+            store.isRegistered = true
+            registrationStatus = .registered
+            resumeRegistrationWaiters()
+            if let state = subscriptionState {
+                subscriptionRegistered?(state)
+            }
+        } catch {
+            store.isRegistered = false
+            registrationStatus = .failed
+            lastRegistrationError = error
+            resumeRegistrationWaiters(throwing: error)
+            registrationFailed?(error)
+            throw error
+        }
     }
 
-    public func login(_ externalUserId: String) {
+    public func waitForRegistration(timeout: TimeInterval = 15) async throws {
+        guard store != nil else {
+            throw PushctlRegistrationError.notInitialized
+        }
+        if registrationStatus == .registered {
+            return
+        }
+        if registrationStatus == .failed, let lastRegistrationError {
+            throw lastRegistrationError
+        }
+
+        let waiterId = UUID()
+        try await withCheckedThrowingContinuation { continuation in
+            registrationWaiters[waiterId] = continuation
+            Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(max(timeout, 0) * 1_000_000_000))
+                } catch {
+                    return
+                }
+                self?.timeOutRegistrationWaiter(waiterId)
+            }
+        }
+    }
+
+    public func reportRemoteNotificationRegistrationFailure(_ error: Error) {
+        guard let store else { return }
+        let registrationError = PushctlRegistrationError.remoteNotifications(error)
+        store.isRegistered = false
+        registrationStatus = .failed
+        lastRegistrationError = registrationError
+        resumeRegistrationWaiters(throwing: registrationError)
+        registrationFailed?(registrationError)
+    }
+
+    public func login(_ externalUserId: String) async throws {
         precondition(!externalUserId.isEmpty, "externalUserId must not be empty")
-        guard let store, let client else { return }
+        guard let store, let client else {
+            throw PushctlRegistrationError.notInitialized
+        }
+        guard store.isRegistered else {
+            throw PushctlRegistrationError.notRegistered
+        }
+        try await client.update(["user_id": externalUserId])
         store.externalUserId = externalUserId
-        Task { try? await client.update(["user_id": externalUserId]) }
     }
 
-    public func logout() {
-        guard let store, let client else { return }
+    public func logout() async throws {
+        guard let store, let client else {
+            throw PushctlRegistrationError.notInitialized
+        }
+        guard store.isRegistered else {
+            throw PushctlRegistrationError.notRegistered
+        }
+        try await client.update(["user_id": NSNull()])
         store.externalUserId = nil
-        Task { try? await client.update(["user_id": NSNull()]) }
     }
 
     public var subscriptionState: PushctlSubscriptionState? {
@@ -84,7 +173,9 @@ public final class Pushctl {
             installationId: store.installationId,
             externalUserId: store.externalUserId,
             permission: store.permission,
-            pushToken: store.pushToken
+            pushToken: store.pushToken,
+            registrationStatus: registrationStatus,
+            registrationError: lastRegistrationError?.localizedDescription
         )
     }
 
@@ -108,6 +199,27 @@ public final class Pushctl {
         store.permission = permission
         try? await client.update(["permission": permission.rawValue])
 #endif
+    }
+
+    private func timeOutRegistrationWaiter(_ waiterId: UUID) {
+        guard registrationWaiters[waiterId] != nil else { return }
+        let error = PushctlRegistrationError.timedOut
+        registrationStatus = .failed
+        lastRegistrationError = error
+        registrationFailed?(error)
+        resumeRegistrationWaiters(throwing: error)
+    }
+
+    private func resumeRegistrationWaiters(throwing error: Error? = nil) {
+        let waiters = registrationWaiters.values
+        registrationWaiters.removeAll()
+        for waiter in waiters {
+            if let error {
+                waiter.resume(throwing: error)
+            } else {
+                waiter.resume()
+            }
+        }
     }
 }
 

@@ -6,12 +6,12 @@ Create a **Client** token in Pushctl for the mobile app. Never embed a Full or S
 
 ## Install
 
-In Xcode, add `https://github.com/Pushctl/Pushctl-iOS-SDK.git` as a package dependency, select a version from `0.2.0`, and add the `Pushctl` product to your app target.
+In Xcode, add `https://github.com/Pushctl/Pushctl-iOS-SDK.git` as a package dependency, select a version from `0.3.0`, and add the `Pushctl` product to your app target.
 
 With CocoaPods, add the public pod and install it:
 
 ```ruby
-pod 'Pushctl', '~> 0.2.0'
+pod 'Pushctl', '~> 0.3.0'
 ```
 
 ```shell
@@ -46,17 +46,41 @@ func application(
 ) {
     Pushctl.shared.setDeviceToken(deviceToken)
 }
+
+func application(
+    _ application: UIApplication,
+    didFailToRegisterForRemoteNotificationsWithError error: Error
+) {
+    Pushctl.shared.reportRemoteNotificationRegistrationFailure(error)
+}
 ```
 
-Associate the installation with your signed-in user and handle opens:
+Wait for the APNs token to be confirmed by the Pushctl API before disabling another notification provider. This throws on APNs/API failure or when no token arrives before the timeout:
 
 ```swift
-Pushctl.shared.login(user.id)
+try await Pushctl.shared.waitForRegistration()
+```
+
+`subscriptionState.isRegistered` is only `true` after a successful server registration. You can also observe registration changes:
+
+```swift
+Pushctl.shared.subscriptionRegistered = { state in
+    print("Pushctl ready: \(state.installationId)")
+}
+Pushctl.shared.registrationFailed = { error in
+    logger.error("Pushctl registration failed: \(error)")
+}
+```
+
+Associate the confirmed installation with your signed-in user and handle opens. Login and logout now finish only after the API accepts the change and propagate errors to the caller:
+
+```swift
+try await Pushctl.shared.login(user.id)
 Pushctl.shared.notificationOpened = { notification in
     notification.actionURL.map(router.open)
 }
 
-Pushctl.shared.logout()
+try await Pushctl.shared.logout()
 ```
 
 ## Confirmed delivery
@@ -87,6 +111,6 @@ For self-hosting, pass `apiURL: URL(string: "https://push.example.com/api/v1")!`
 Update `Pushctl.podspec` and the SDK version metadata to the intended version, then push the matching semantic-version tag. The workflow tests SwiftPM, the iOS build, and the podspec; it publishes to CocoaPods when `COCOAPODS_TRUNK_TOKEN` is configured.
 
 ```shell
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.0
+git push origin v0.3.0
 ```

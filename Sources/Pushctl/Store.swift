@@ -32,6 +32,11 @@ final class PushctlStore: @unchecked Sendable {
         set { lock.withLock { defaults.set(newValue.rawValue, forKey: Keys.permission) } }
     }
 
+    var isRegistered: Bool {
+        get { lock.withLock { defaults.bool(forKey: Keys.isRegistered) } }
+        set { lock.withLock { defaults.set(newValue, forKey: Keys.isRegistered) } }
+    }
+
     func save(configuration: PushctlConfiguration) {
         lock.withLock {
             defaults.set(configuration.applicationKey, forKey: Keys.applicationKey)
@@ -76,6 +81,7 @@ final class PushctlStore: @unchecked Sendable {
         static let externalUserId = "com.pushctl.external_user_id"
         static let pushToken = "com.pushctl.push_token"
         static let permission = "com.pushctl.permission"
+        static let isRegistered = "com.pushctl.is_registered"
         static let applicationKey = "com.pushctl.application_key"
         static let apiURL = "com.pushctl.api_url"
         static let appGroupIdentifier = "com.pushctl.app_group_identifier"
