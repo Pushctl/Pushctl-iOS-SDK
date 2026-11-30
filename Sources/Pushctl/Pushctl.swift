@@ -9,7 +9,24 @@ import Foundation
 public final class Pushctl {
     public static let shared = Pushctl()
 
-    public var notificationOpened: ((PushctlNotification) -> Void)?
+    public var notificationOpened: ((PushctlNotification) -> Void)? {
+        didSet {
+            guard let notificationOpened else { return }
+            let pending = pendingOpens
+            pendingOpens.removeAll()
+            pending.forEach(notificationOpened)
+        }
+    }
+    public var notificationAction: ((PushctlNotificationActionEvent) -> Void)? {
+        didSet {
+            guard let notificationAction else { return }
+            let pending = pendingActions
+            pendingActions.removeAll()
+            pending.forEach(notificationAction)
+        }
+    }
+    public var notificationActionHandler: ((PushctlNotificationActionEvent) async -> Void)?
+    public var notificationBackgroundReceived: ((PushctlNotification) -> Void)?
     public var notificationWillDisplay: ((PushctlNotification) -> Void)?
     public var subscriptionRegistered: ((PushctlSubscriptionState) -> Void)?
     public var registrationFailed: ((Error) -> Void)?
@@ -19,12 +36,18 @@ public final class Pushctl {
     private var registrationStatus: PushctlRegistrationStatus = .unregistered
     private var lastRegistrationError: Error?
     private var registrationWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    private var pendingOpens: [PushctlNotification] = []
+    private var pendingActions: [PushctlNotificationActionEvent] = []
+    private var registeredActionURLs: [String: [String: URL]] = [:]
 #if os(iOS)
     private let notificationDelegate = PushctlNotificationDelegate()
+    public var notificationPresentationOptions: ((PushctlNotification) -> UNNotificationPresentationOptions)?
+    public var backgroundNotificationHandler: ((PushctlNotification) async -> UIBackgroundFetchResult)?
 #endif
 
     private init() {}
 
+    @available(iOSApplicationExtension, unavailable, message: "Initialize Pushctl in the containing app.")
     public static func initialize(
         applicationKey: String,
         apiURL: URL = URL(string: "https://pushctl.com/api/v1")!,
@@ -33,6 +56,7 @@ public final class Pushctl {
         shared.configure(PushctlConfiguration(applicationKey: applicationKey, apiURL: apiURL, appGroupIdentifier: appGroupIdentifier))
     }
 
+    @available(iOSApplicationExtension, unavailable, message: "Configure Pushctl in the containing app.")
     public func configure(_ configuration: PushctlConfiguration) {
         let store = PushctlStore(appGroupIdentifier: configuration.appGroupIdentifier)
         store.save(configuration: configuration)
@@ -57,13 +81,29 @@ public final class Pushctl {
     @discardableResult
     public func requestPermission() async throws -> Bool {
 #if os(iOS)
-        let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
-        await syncPermission()
-        return granted
+        try await requestPermission(options: [.alert, .badge, .sound])
 #else
-        return false
+        false
 #endif
     }
+
+#if os(iOS)
+    @discardableResult
+    public func requestPermission(options: UNAuthorizationOptions) async throws -> Bool {
+        let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: options)
+        await syncPermission()
+        return granted
+    }
+
+    public func handleRemoteNotification(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard let notification = PushctlNotificationParser.parse(userInfo), notification.allowsBackgroundDelivery else {
+            return .noData
+        }
+        report(.received, notification: notification)
+        notificationBackgroundReceived?(notification)
+        return await backgroundNotificationHandler?(notification) ?? .noData
+    }
+#endif
 
     public func setDeviceToken(_ deviceToken: Data) {
         setDeviceToken(deviceToken.map { String(format: "%02x", $0) }.joined())
@@ -167,6 +207,32 @@ public final class Pushctl {
         store.externalUserId = nil
     }
 
+    @discardableResult
+    public func registerPushTarget(
+        _ type: PushctlPushTargetType,
+        targetId: String,
+        identifier: Data
+    ) async throws -> PushctlPushTarget {
+        try await registerPushTarget(type, targetId: targetId, identifier: identifier.map { String(format: "%02x", $0) }.joined())
+    }
+
+    @discardableResult
+    public func registerPushTarget(
+        _ type: PushctlPushTargetType,
+        targetId: String,
+        identifier: String
+    ) async throws -> PushctlPushTarget {
+        guard let store, let client else { throw PushctlRegistrationError.notInitialized }
+        guard store.isRegistered else { throw PushctlRegistrationError.notRegistered }
+        return try await client.registerPushTarget(type: type, targetId: targetId, identifier: identifier)
+    }
+
+    public func removePushTarget(targetId: String) async throws {
+        guard let store, let client else { throw PushctlRegistrationError.notInitialized }
+        guard store.isRegistered else { throw PushctlRegistrationError.notRegistered }
+        try await client.removePushTarget(targetId: targetId)
+    }
+
     public var subscriptionState: PushctlSubscriptionState? {
         guard let store else { return nil }
         return PushctlSubscriptionState(
@@ -179,9 +245,50 @@ public final class Pushctl {
         )
     }
 
-    func report(_ type: PushctlEventType, notification: PushctlNotification) {
-        guard let client else { return }
-        Task { await client.report(type, notification: notification) }
+    func report(_ type: PushctlEventType, notification: PushctlNotification, actionId: String? = nil) {
+        guard let store, let client else { return }
+        store.enqueue(PushctlEventFactory.make(type: type, notification: notification, store: store, actionId: actionId))
+        Task { await client.flush() }
+    }
+
+    func didOpenNotification(_ notification: PushctlNotification) {
+        report(.opened, notification: notification)
+        if let notificationOpened {
+            notificationOpened(notification)
+        } else {
+            let retained = pendingOpens.suffix(15)
+            pendingOpens = Array(retained) + [notification]
+        }
+    }
+
+    func didSelectNotificationAction(_ event: PushctlNotificationActionEvent) async {
+        let event = resolveRegisteredNotificationAction(event)
+        report(.actioned, notification: event.notification, actionId: event.actionId)
+        if let notificationAction {
+            notificationAction(event)
+        } else {
+            let retained = pendingActions.suffix(15)
+            pendingActions = Array(retained) + [event]
+        }
+        await notificationActionHandler?(event)
+    }
+
+    func rememberNotificationActions(category: String, buttons: [PushctlNotificationButton]) {
+        var urls: [String: URL] = [:]
+        for button in buttons where urls[button.id] == nil {
+            urls[button.id] = button.url
+        }
+        registeredActionURLs[category] = urls
+    }
+
+    private func resolveRegisteredNotificationAction(_ event: PushctlNotificationActionEvent) -> PushctlNotificationActionEvent {
+        guard event.actionURL == nil,
+              let category = event.notification.categoryIdentifier,
+              let url = registeredActionURLs[category]?[event.actionId] else { return event }
+        return PushctlNotificationActionEvent(
+            notification: event.notification, actionId: event.actionId, inputText: event.inputText,
+            actionURL: url, opensApp: event.opensApp
+        )
     }
 
     private func syncPermission() async {
@@ -229,40 +336,46 @@ final class PushctlNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-        guard let parsed = PushctlNotificationParser.parse(notification.request.content.userInfo) else {
-            completionHandler([])
-            return
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        guard let parsed = PushctlNotificationParser.parse(notification.request.content) else { return [] }
+        return await MainActor.run { [weak self] in
+            guard let owner = self?.owner else { return [] }
+            owner.report(.received, notification: parsed)
+            owner.notificationWillDisplay?(parsed)
+            let options = owner.notificationPresentationOptions?(parsed) ?? [.banner, .list, .sound, .badge]
+            if !options.intersection([.banner, .list]).isEmpty {
+                owner.report(.displayed, notification: parsed)
+            }
+            return options
         }
-        Task { @MainActor [weak self] in
-            self?.owner?.report(.received, notification: parsed)
-            self?.owner?.report(.displayed, notification: parsed)
-            self?.owner?.notificationWillDisplay?(parsed)
-        }
-        completionHandler([.banner, .list, .sound, .badge])
     }
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
-        guard let parsed = PushctlNotificationParser.parse(response.notification.request.content.userInfo) else {
-            completionHandler()
-            return
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard let parsed = PushctlNotificationParser.parse(response.notification.request.content) else { return }
+        let actionId = response.actionIdentifier
+        switch actionId {
+        case UNNotificationDismissActionIdentifier:
+            await owner?.report(.dismissed, notification: parsed)
+        case UNNotificationDefaultActionIdentifier:
+            await owner?.didOpenNotification(parsed)
+        default:
+            let input = (response as? UNTextInputNotificationResponse)?.userText
+            let action = await center.notificationCategories()
+                .first { $0.identifier == parsed.categoryIdentifier }?
+                .actions.first { $0.identifier == actionId }
+            let event = PushctlNotificationActionEvent(
+                notification: parsed,
+                actionId: actionId,
+                inputText: input,
+                actionURL: parsed.buttons.first { $0.id == actionId }?.url,
+                opensApp: action.map { $0.options.contains(.foreground) }
+            )
+            await owner?.didSelectNotificationAction(event)
         }
-        let dismissed = response.actionIdentifier == UNNotificationDismissActionIdentifier
-        Task { @MainActor [weak self] in
-            if dismissed {
-                self?.owner?.report(.dismissed, notification: parsed)
-            } else {
-                self?.owner?.report(.opened, notification: parsed)
-                self?.owner?.notificationOpened?(parsed)
-            }
-        }
-        completionHandler()
     }
 }
 #endif

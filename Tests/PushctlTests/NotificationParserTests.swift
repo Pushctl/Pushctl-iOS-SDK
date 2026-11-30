@@ -1,5 +1,8 @@
 import XCTest
 @testable import Pushctl
+#if os(iOS)
+@preconcurrency import UserNotifications
+#endif
 
 final class NotificationParserTests: XCTestCase {
     func testParsesBackendEnvelopeAndPreservesCustomData() throws {
@@ -20,4 +23,143 @@ final class NotificationParserTests: XCTestCase {
     func testIgnoresPushesWithoutDeliveryMetadata() {
         XCTAssertNil(PushctlNotificationParser.parse(["title": "Not Pushctl"]))
     }
+
+    func testParsesAppleFieldsAndCustomPayloadWithoutLeakingSDKKeys() throws {
+        let notification = try XCTUnwrap(PushctlNotificationParser.parse([
+            "_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"],
+            "aps": [
+                "alert": ["title": "Ready", "subtitle": "Front desk", "body": "Your order is ready"],
+                "badge": 0,
+                "content-available": 1,
+                "thread-id": "order-3",
+                "category": "ORDERS",
+                "target-content-id": "scene",
+                "interruption-level": "time-sensitive",
+                "relevance-score": 0.7,
+            ],
+            "_push_options": [
+                "buttons": [[
+                    "id": "reply", "text": "Reply", "behavior": "background",
+                    "input": ["placeholder": "Type a reply", "button_text": "Send"],
+                ]],
+                "attachments": [[
+                    "id": "photo", "url": "https://example.com/order.jpg", "thumbnail_hidden": false,
+                    "thumbnail_clipping_rect": ["x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5],
+                ]],
+            ],
+            "unread": 3,
+            "with_tracking": false,
+            "tracking": ["url": NSNull()],
+        ]))
+
+        XCTAssertEqual(notification.subtitle, "Front desk")
+        XCTAssertEqual(notification.badge, 0)
+        XCTAssertEqual(notification.threadIdentifier, "order-3")
+        XCTAssertEqual(notification.categoryIdentifier, "ORDERS")
+        XCTAssertEqual(notification.targetContentIdentifier, "scene")
+        XCTAssertEqual(notification.interruptionLevel, .timeSensitive)
+        XCTAssertEqual(notification.relevanceScore, 0.7)
+        XCTAssertFalse(notification.isBackground)
+        XCTAssertTrue(notification.allowsBackgroundDelivery)
+        XCTAssertEqual(notification.buttons.first?.input?.buttonText, "Send")
+        XCTAssertEqual(notification.buttons.first?.behavior, .background)
+        XCTAssertEqual(notification.attachments.first?.id, "photo")
+        XCTAssertEqual(notification.attachments.first?.thumbnailHidden, false)
+        XCTAssertEqual(notification.attachments.first?.thumbnailClippingRect?.width, 0.5)
+        XCTAssertEqual(notification.apns["badge"], .integer(0))
+        XCTAssertEqual(notification.data["unread"], "3")
+        XCTAssertEqual(notification.customData["with_tracking"], .bool(false))
+        XCTAssertEqual(notification.customData["tracking"], .object(["url": .null]))
+        XCTAssertNil(notification.data["_push_options"])
+    }
+
+    func testRecognizesAPNsStringAlertAndSilentUpdates() throws {
+        let metadata = ["notification_id": "notification-1", "delivery_id": "delivery-1"]
+        let alert = try XCTUnwrap(PushctlNotificationParser.parse(["_push": metadata, "aps": ["alert": "Body text"]]))
+        XCTAssertEqual(alert.body, "Body text")
+        XCTAssertFalse(alert.allowsBackgroundDelivery)
+
+        let silent = try XCTUnwrap(PushctlNotificationParser.parse(["_push": metadata, "aps": ["content-available": 1]]))
+        XCTAssertTrue(silent.isBackground)
+        XCTAssertTrue(silent.allowsBackgroundDelivery)
+    }
+
+    func testActionEventsUseDistinctIdsAndReportOnlyActionIdentifier() throws {
+        let notification = try XCTUnwrap(PushctlNotificationParser.parse([
+            "_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"],
+        ]))
+        let store = PushctlStore(appGroupIdentifier: "com.pushctl.tests.\(UUID().uuidString)")
+        let firstTap = PushctlEventFactory.make(type: .actioned, notification: notification, store: store, actionId: "reply")
+        let secondTap = PushctlEventFactory.make(type: .actioned, notification: notification, store: store, actionId: "reply")
+        XCTAssertNotEqual(firstTap["event_id"] as? String, secondTap["event_id"] as? String)
+        XCTAssertEqual(firstTap["type"] as? String, "actioned")
+        XCTAssertEqual((firstTap["metadata"] as? [String: String])?["action_id"], "reply")
+        XCTAssertNil((firstTap["metadata"] as? [String: String])?["input_text"])
+    }
+
+    @MainActor
+    func testRetainsOpenAndActionEventsUntilListenerRegistration() async throws {
+        let notification = try XCTUnwrap(PushctlNotificationParser.parse([
+            "_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"],
+            "aps": ["category": "ORDERS"],
+        ]))
+        let sdk = Pushctl.shared
+        defer {
+            sdk.notificationOpened = nil
+            sdk.notificationAction = nil
+            sdk.rememberNotificationActions(category: "ORDERS", buttons: [])
+        }
+        let url = URL(string: "myapp://order")!
+        sdk.rememberNotificationActions(category: "ORDERS", buttons: [.init(id: "reply", text: "Reply", url: url)])
+        sdk.didOpenNotification(notification)
+        await sdk.didSelectNotificationAction(.init(
+            notification: notification, actionId: "reply", inputText: "Reply body", actionURL: nil, opensApp: false
+        ))
+
+        var opened: [PushctlNotification] = []
+        var actioned: [PushctlNotificationActionEvent] = []
+        sdk.notificationOpened = { opened.append($0) }
+        sdk.notificationAction = { actioned.append($0) }
+        sdk.notificationAction = { actioned.append($0) }
+
+        XCTAssertEqual(opened, [notification])
+        XCTAssertEqual(actioned.count, 1)
+        XCTAssertEqual(actioned.first?.actionURL, url)
+        XCTAssertEqual(actioned.first?.inputText, "Reply body")
+    }
+
+#if os(iOS)
+    func testPrefersSystemResolvedContentOverLiteralPayload() throws {
+        let content = UNMutableNotificationContent()
+        content.title = "Resolved title"
+        content.subtitle = "Resolved subtitle"
+        content.categoryIdentifier = "updated-category"
+        content.userInfo = [
+            "_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"],
+            "aps": ["alert": ["title-loc-key": "ORDER_READY"], "category": "original-category"],
+        ]
+        let notification = try XCTUnwrap(PushctlNotificationParser.parse(content))
+        XCTAssertEqual(notification.title, "Resolved title")
+        XCTAssertEqual(notification.subtitle, "Resolved subtitle")
+        XCTAssertEqual(notification.categoryIdentifier, "updated-category")
+    }
+
+    @MainActor
+    func testNativeCategoryBuildsTextAndBackgroundActions() throws {
+        let category = PushctlNotificationCategories.makeCategory(identifier: "ORDERS", buttons: [
+            .init(id: "view", text: "View"),
+            .init(id: "reply", text: "Reply", behavior: .background, input: .init(buttonText: "Send"), authenticationRequired: true),
+            .init(id: "reply", text: "Duplicate"),
+        ], options: .customDismissAction)
+
+        XCTAssertEqual(category.actions.count, 2)
+        XCTAssertTrue(category.options.contains(.customDismissAction))
+        XCTAssertTrue(category.actions[0].options.contains(.foreground))
+        let reply = try XCTUnwrap(category.actions.last as? UNTextInputNotificationAction)
+        XCTAssertEqual(reply.identifier, "reply")
+        XCTAssertEqual(reply.textInputButtonTitle, "Send")
+        XCTAssertFalse(reply.options.contains(.foreground))
+        XCTAssertTrue(reply.options.contains(.authenticationRequired))
+    }
+#endif
 }

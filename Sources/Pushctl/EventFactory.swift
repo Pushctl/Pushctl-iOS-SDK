@@ -5,15 +5,18 @@ enum PushctlEventFactory {
     static func make(
         type: PushctlEventType,
         notification: PushctlNotification,
-        store: PushctlStore
+        store: PushctlStore,
+        actionId: String? = nil
     ) -> [String: Any] {
-        [
-            "event_id": deterministicUUID("\(store.installationId):\(notification.deliveryId):\(type.rawValue)"),
+        var metadata = ["sdk": "ios", "sdk_version": "0.3.0"]
+        if let actionId { metadata["action_id"] = actionId }
+        return [
+            "event_id": type == .actioned ? UUID().uuidString.lowercased() : deterministicUUID("\(store.installationId):\(notification.deliveryId):\(type.rawValue)"),
             "delivery_id": notification.deliveryId,
             "installation_id": store.installationId,
             "type": type.rawValue,
             "occurred_at": dateFormatter.string(from: Date()),
-            "metadata": ["sdk": "ios", "sdk_version": "0.3.0"],
+            "metadata": metadata,
         ]
     }
 
