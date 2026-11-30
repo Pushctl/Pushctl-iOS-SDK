@@ -45,10 +45,20 @@ public final class Pushctl {
     private var unconfiguredActionURLs: [String: [String: URL]] = [:]
 #if os(iOS)
     private let notificationDelegate = PushctlNotificationDelegate()
+    private var pendingSettingsOpens: [PushctlNotification?] = []
     public var notificationPresentationOptions: ((PushctlNotification) -> UNNotificationPresentationOptions)?
     public var backgroundNotificationHandler: ((PushctlNotification) async -> UIBackgroundFetchResult)?
     /// Supplies the original APNs payload for host integrations such as Firebase Analytics.
     public var remoteNotificationObserver: (([AnyHashable: Any], PushctlRemoteNotificationPhase) -> Void)?
+    /// Opens the app's notification settings. The notification is nil for system Settings and untracked alerts.
+    public var notificationSettingsOpened: ((PushctlNotification?) -> Void)? {
+        didSet {
+            guard let notificationSettingsOpened else { return }
+            let pending = pendingSettingsOpens
+            pendingSettingsOpens.removeAll()
+            pending.forEach(notificationSettingsOpened)
+        }
+    }
 #endif
 
     init(session: URLSession = .shared) {
@@ -125,6 +135,14 @@ public final class Pushctl {
         report(.received, notification: notification)
         notificationBackgroundReceived?(notification)
         return await backgroundNotificationHandler?(notification) ?? .noData
+    }
+
+    func didOpenNotificationSettings(_ notification: PushctlNotification?) {
+        if let notificationSettingsOpened {
+            notificationSettingsOpened(notification)
+        } else {
+            pendingSettingsOpens = Array(pendingSettingsOpens.suffix(15)) + [notification]
+        }
     }
 #endif
 
@@ -432,6 +450,13 @@ public final class Pushctl {
 #if os(iOS)
 final class PushctlNotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     @MainActor weak var owner: Pushctl?
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, openSettingsFor notification: UNNotification?) {
+        let parsed = notification.flatMap { PushctlNotificationParser.parse($0.request.content) }
+        Task { @MainActor [weak self] in
+            self?.owner?.didOpenNotificationSettings(parsed)
+        }
+    }
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,

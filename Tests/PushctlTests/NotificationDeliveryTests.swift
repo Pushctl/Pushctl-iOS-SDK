@@ -6,6 +6,23 @@ import XCTest
 
 final class NotificationDeliveryTests: XCTestCase {
     @MainActor
+    func testNotificationSettingsOpenIsBufferedWithAndWithoutTrackedNotification() throws {
+        let sdk = Pushctl()
+        let notification = try XCTUnwrap(PushctlNotificationParser.parse([
+            "_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"],
+        ]))
+        sdk.didOpenNotificationSettings(nil)
+        sdk.didOpenNotificationSettings(notification)
+
+        var observed: [PushctlNotification?] = []
+        sdk.notificationSettingsOpened = { observed.append($0) }
+        sdk.notificationSettingsOpened = { observed.append($0) }
+        sdk.didOpenNotificationSettings(nil)
+
+        XCTAssertEqual(observed, [nil, notification, nil])
+    }
+
+    @MainActor
     func testBackgroundDelegateDeliversSilentAndMixedNotifications() async {
         let sdk = Pushctl.shared
         defer {
