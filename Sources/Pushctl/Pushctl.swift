@@ -50,6 +50,8 @@ public final class Pushctl {
     public var backgroundNotificationHandler: ((PushctlNotification) async -> UIBackgroundFetchResult)?
     /// Supplies the original APNs payload for host integrations such as Firebase Analytics.
     public var remoteNotificationObserver: (([AnyHashable: Any], PushctlRemoteNotificationPhase) -> Void)?
+    /// Handles native responses to notifications without Pushctl delivery metadata. Set it during app launch.
+    public var untrackedNotificationResponseHandler: (@MainActor (UNNotificationResponse) async -> Void)?
     /// Opens the app's notification settings. The notification is nil for system Settings and untracked alerts.
     public var notificationSettingsOpened: ((PushctlNotification?) -> Void)? {
         didSet {
@@ -487,6 +489,7 @@ final class PushctlNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
         let content = response.notification.request.content
         let payload = NotificationPayload(userInfo: content.userInfo)
         let parsed = PushctlNotificationParser.parse(content)
+        let nativeResponse = UntrackedResponse(value: response)
         let actionId = response.actionIdentifier
         let input = (response as? UNTextInputNotificationResponse)?.userText
         Task { @MainActor [weak self] in
@@ -496,7 +499,10 @@ final class PushctlNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
             if actionId != UNNotificationDismissActionIdentifier {
                 owner.remoteNotificationObserver?(payload.userInfo, .response)
             }
-            guard let parsed else { return }
+            guard let parsed else {
+                await owner.untrackedNotificationResponseHandler?(nativeResponse.value)
+                return
+            }
             switch actionId {
             case UNNotificationDismissActionIdentifier:
                 owner.report(.dismissed, notification: parsed)
@@ -521,6 +527,11 @@ final class PushctlNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
     // UNNotificationContent supplies an immutable property list that is handed to the main actor.
     private struct NotificationPayload: @unchecked Sendable {
         let userInfo: [AnyHashable: Any]
+    }
+
+    // The response and its immutable notification content are passed to the main actor.
+    private struct UntrackedResponse: @unchecked Sendable {
+        let value: UNNotificationResponse
     }
 }
 #endif

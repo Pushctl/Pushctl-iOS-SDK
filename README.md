@@ -114,6 +114,8 @@ Select `ORDER_READY` as the iOS category when sending. `registerNotificationCate
 
 To offer an in-app notification settings link from iOS, request permission with `.providesAppNotificationSettings` and set `Pushctl.shared.notificationSettingsOpened` to open your settings screen. The callback receives the tracked notification for an inline settings request, when available. It receives `nil` when the request starts in iOS Settings. [Apple notification settings option](https://developer.apple.com/documentation/usernotifications/unauthorizationoptions/providesappnotificationsettings)
 
+To handle actions from direct APNs or Firebase sends without Pushctl delivery metadata, install `Pushctl.shared.untrackedNotificationResponseHandler` in the native app delegate during launch. The main-actor handler receives the original `UNNotificationResponse`, and the SDK completes Apple's callback after it returns. Use `response.actionIdentifier` to route the tap and cast the response to `UNTextInputNotificationResponse` to read `userText` for an inline reply. Tracked sends continue to use `notificationOpened` and `notificationAction`. [Apple notification responses](https://developer.apple.com/documentation/usernotifications/unnotificationresponse)
+
 Use `notificationPresentationOptions` to choose native foreground presentation options, or return `[]` to suppress foreground presentation. `PushctlNotification` includes the system-resolved title, subtitle, body, badge, and grouping fields. `customData` retains JSON types and `apns` exposes the `aps` dictionary. The existing `data` string map remains available.
 
 ## Silent background notifications
