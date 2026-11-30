@@ -83,9 +83,53 @@ Pushctl.shared.notificationOpened = { notification in
 try await Pushctl.shared.logout()
 ```
 
-## Confirmed delivery
+## Actions and foreground presentation
 
-For background `received` and `displayed` events, add a Notification Service Extension target:
+Register handlers during app launch so iOS can deliver an action while the app is in the background. A tap on the notification body still invokes `notificationOpened`. Buttons invoke `notificationAction` with their stable ID, optional URL, and any inline reply text.
+
+```swift
+Pushctl.shared.notificationAction = { event in
+    if event.actionId == "view_order", let url = event.actionURL {
+        router.open(url)
+    }
+}
+
+Pushctl.shared.notificationActionHandler = { event in
+    if event.actionId == "mark_picked_up" {
+        await orders.markPickedUp(from: event.notification.data)
+    }
+}
+
+await Pushctl.shared.registerNotificationCategory(
+    identifier: "ORDER_READY",
+    buttons: [
+        PushctlNotificationButton(id: "view_order", text: "View order"),
+        PushctlNotificationButton(id: "mark_picked_up", text: "Mark picked up", behavior: .background),
+        PushctlNotificationButton(id: "reply", text: "Reply", input: .init(placeholder: "Write a reply", buttonText: "Send")),
+    ]
+)
+```
+
+Select `ORDER_READY` as the iOS category when sending. `registerNotificationCategories` also accepts app-defined `UNNotificationCategory` values, including native category options. On iOS 15+, use `sf:cart` for an SF Symbol icon or use a bundled image name. Open and action events buffer in memory until the corresponding listener is attached. Pushctl reports the action ID in delivery analytics. Reply text is only available to your app callbacks.
+
+Use `notificationPresentationOptions` to choose native foreground presentation options, or return `[]` to suppress foreground presentation. `PushctlNotification` includes the system-resolved title, subtitle, body, badge, and grouping fields. `customData` retains JSON types and `apns` exposes the `aps` dictionary. The existing `data` string map remains available.
+
+## Silent background notifications
+
+Enable **Background Modes → Remote notifications** in the app target. Forward the system callback to Pushctl and use `backgroundNotificationHandler` to perform a native fetch. Pure background delivery is best effort and depends on iOS scheduling.
+
+```swift
+func application(
+    _ application: UIApplication,
+    didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+) async -> UIBackgroundFetchResult {
+    await Pushctl.shared.handleRemoteNotification(userInfo)
+}
+```
+
+## Rich media and delivery events
+
+Add a Notification Service Extension target to download image, audio, or video attachments and add per-message buttons before iOS displays an alert:
 
 ```swift
 import Pushctl
@@ -102,7 +146,27 @@ Pushctl.initialize(
 )
 ```
 
-Pushctl delivery event IDs are deterministic per installation, delivery, and event type. If the extension and app observe the same lifecycle transition, the API safely treats it as the same event.
+The extension runs on mutable alert payloads and returns the alert even if a download fails. An explicit iOS category keeps its app-registered actions. Without a category, the extension registers the per-message actions and leaves the app's other categories in place. A subclass can override `customizeNotification` to make additional native content changes.
+
+The App Group lets the extension share Pushctl registration and report `received` and `displayed` delivery events. The SDK reports when it hands off content for presentation. Lifecycle event IDs are deterministic per installation, delivery, and event type so the API can combine app and extension observations. Separate user action taps have separate event IDs.
+
+## Live Activities and other APNs targets
+
+Configure ActivityKit and a Widget Extension in your app. On iOS 16.1+, start the token observer during app launch, including background launches. Supply a push-to-start target ID to upload that token on iOS 17.2 and later.
+
+```swift
+let observation = Pushctl.shared.observeLiveActivities(
+    of: PickupAttributes.self,
+    pushToStartTargetId: "pickup-start",
+    onRegistration: { target in
+        print("Registered Pushctl target \(target.id)")
+    }
+)
+```
+
+Keep the task and cancel it when observation should stop. The SDK registers current and rotated activity tokens and removes an update target when its observed activity ends or is dismissed. Use `observeLiveActivity` to associate an individual activity with a custom target ID.
+
+For other supported APNs capabilities, forward tokens from the corresponding native framework using `registerPushTarget(_:targetId:identifier:)`. Forward replacements with the same target ID and call `removePushTarget(targetId:)` when the capability invalidates the token. APNs entitlements, extensions, and app-specific callbacks are still configured in the app.
 
 For self-hosting, pass `apiURL: URL(string: "https://push.example.com/api/v1")!`.
 
