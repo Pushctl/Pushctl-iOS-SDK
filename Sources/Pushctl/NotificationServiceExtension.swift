@@ -10,32 +10,46 @@ open class PushctlNotificationServiceExtension: UNNotificationServiceExtension {
         _ request: UNNotificationRequest,
         withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
     ) {
-        guard let content = request.content.mutableCopy() as? UNMutableNotificationContent,
-              let notification = PushctlNotificationParser.parse(request.content) else {
+        let notification = PushctlNotificationParser.parse(request.content)
+        let firebaseImageURL = PushctlNotificationParser.firebaseImageURL(in: request.content.userInfo)
+        guard notification != nil || firebaseImageURL != nil,
+              let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
             Completion(content: request.content, handler: contentHandler).deliver()
             return
         }
 
-        customizeNotification(content, notification: notification)
-        let delivery = Delivery(content: content, handler: reportingHandler(for: notification, handler: contentHandler))
+        let handler: (UNNotificationContent) -> Void
+        if let notification {
+            customizeNotification(content, notification: notification)
+            handler = reportingHandler(for: notification, handler: contentHandler)
+        } else {
+            handler = contentHandler
+        }
+        let delivery = Delivery(content: content, handler: handler)
         let previous = lock.withLock {
             let previous = self.delivery
             self.delivery = delivery
             return previous
         }
         previous?.finish(cancelWork: true)
-        var attachments = notification.attachments
-        if attachments.isEmpty, let imageURL = notification.imageURL {
+        var attachments = notification?.attachments ?? []
+        let fallbackImageURL = attachments.isEmpty && firebaseImageURL != nil
+            ? PushctlNotificationParser.remoteAttachmentURL(request.content.userInfo["image_url"])
+            : nil
+        if let firebaseImageURL, !attachments.contains(where: { $0.url == firebaseImageURL }) {
+            attachments.append(PushctlNotificationAttachment(url: firebaseImageURL))
+        }
+        if attachments.isEmpty, let imageURL = notification?.imageURL {
             attachments = [PushctlNotificationAttachment(url: imageURL)]
         }
         let categoryIsUnset = content.categoryIdentifier.isEmpty
-        let buttons = categoryIsUnset ? notification.buttons : []
+        let buttons = categoryIsUnset ? notification?.buttons ?? [] : []
         guard !buttons.isEmpty || !attachments.isEmpty else {
             delivery.finish()
             return
         }
 
-        delivery.start(buttons: buttons, attachments: attachments)
+        delivery.start(buttons: buttons, attachments: attachments, fallbackImageURL: fallbackImageURL)
     }
 
     open func customizeNotification(_ content: UNMutableNotificationContent, notification: PushctlNotification) {}
@@ -85,7 +99,7 @@ open class PushctlNotificationServiceExtension: UNNotificationServiceExtension {
             self.handler = handler
         }
 
-        func start(buttons: [PushctlNotificationButton], attachments: [PushctlNotificationAttachment]) {
+        func start(buttons: [PushctlNotificationButton], attachments: [PushctlNotificationAttachment], fallbackImageURL: URL?) {
             lock.withLock {
                 guard handler != nil else { return }
                 work = Task {
@@ -94,7 +108,11 @@ open class PushctlNotificationServiceExtension: UNNotificationServiceExtension {
                     }
                     for attachment in attachments {
                         guard !Task.isCancelled else { return }
-                        if let downloaded = await PushctlAttachmentDownloader.download(attachment) {
+                        var downloaded = await PushctlAttachmentDownloader.download(attachment)
+                        if downloaded == nil, let fallbackImageURL, fallbackImageURL != attachment.url, !Task.isCancelled {
+                            downloaded = await PushctlAttachmentDownloader.download(PushctlNotificationAttachment(url: fallbackImageURL))
+                        }
+                        if let downloaded {
                             let accepted = update { $0.attachments.append(downloaded) }
                             if !accepted { try? FileManager.default.removeItem(at: downloaded.url) }
                         }

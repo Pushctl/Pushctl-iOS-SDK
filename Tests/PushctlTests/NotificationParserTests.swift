@@ -73,6 +73,48 @@ final class NotificationParserTests: XCTestCase {
         XCTAssertNil(notification.data["_push_options"])
     }
 
+    func testUsesNativeFirebaseImageAndPreservesTypedApplePayload() throws {
+        let payload: [AnyHashable: Any] = [
+            "_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"],
+            "gcm.message_id": "firebase-message",
+            "image_url": "https://example.com/default.png",
+            "fcm_options": ["image": "https://example.com/override.png", "analytics_label": "receipt"],
+            "aps": [
+                "alert": ["title-loc-key": "ORDER_READY", "title-loc-args": ["123"]],
+                "mutable-content": 1,
+                "sound": ["critical": 1, "name": "urgent.caf", "volume": 0.5],
+            ],
+            "order": ["id": Int64(9_007_199_254_740_993), "ready": true, "tags": ["pickup", "complete"]],
+        ]
+        let notification = try XCTUnwrap(PushctlNotificationParser.parse(payload))
+
+        XCTAssertEqual(notification.imageURL?.absoluteString, "https://example.com/override.png")
+        XCTAssertEqual(notification.apns["alert"], .object(["title-loc-key": .string("ORDER_READY"), "title-loc-args": .array([.string("123")])]))
+        XCTAssertEqual(notification.apns["sound"], .object(["critical": .integer(1), "name": .string("urgent.caf"), "volume": .number(0.5)]))
+        XCTAssertEqual(notification.customData["gcm.message_id"], .string("firebase-message"))
+        XCTAssertEqual(notification.customData["fcm_options"], .object([
+            "image": .string("https://example.com/override.png"), "analytics_label": .string("receipt"),
+        ]))
+        XCTAssertEqual(notification.customData["order"], .object([
+            "id": .integer(9_007_199_254_740_993), "ready": .bool(true), "tags": .array([.string("pickup"), .string("complete")]),
+        ]))
+    }
+
+    func testRejectsInvalidFirebaseImagesAndPreservesLegacyImage() throws {
+        let payload: [AnyHashable: Any] = [
+            "_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"],
+            "image_url": "https://example.com/default.png",
+        ]
+        let invalidOptions: [Any] = ["", ["image": 42], ["image": "file:///image.png"], ["image": "https://user:secret@example.com/image.png"]]
+
+        for options in invalidOptions {
+            var fixture = payload
+            fixture["fcm_options"] = options
+            let notification = try XCTUnwrap(PushctlNotificationParser.parse(fixture))
+            XCTAssertEqual(notification.imageURL?.absoluteString, "https://example.com/default.png")
+        }
+    }
+
     func testRecognizesAPNsStringAlertAndSilentUpdates() throws {
         let metadata = ["notification_id": "notification-1", "delivery_id": "delivery-1"]
         let alert = try XCTUnwrap(PushctlNotificationParser.parse(["_push": metadata, "aps": ["alert": "Body text"]]))

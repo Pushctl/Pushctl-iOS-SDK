@@ -9,6 +9,11 @@ enum PushctlNotificationParser {
         parse(userInfo, presentation: nil)
     }
 
+    static func firebaseImageURL(in userInfo: [AnyHashable: Any]) -> URL? {
+        let options = userInfo["fcm_options"] as? [String: Any]
+        return remoteAttachmentURL(options?["image"])
+    }
+
 #if os(iOS)
     static func parse(_ content: UNNotificationContent) -> PushctlNotification? {
         let interruptionLevel: PushctlInterruptionLevel? = switch content.interruptionLevel {
@@ -56,7 +61,7 @@ enum PushctlNotificationParser {
             title: presentation.map { nonemptyString($0.title) } ?? nonemptyString(alert["title"]),
             subtitle: presentation.map { nonemptyString($0.subtitle) } ?? nonemptyString(alert["subtitle"]),
             body: presentation.map { nonemptyString($0.body) } ?? (nonemptyString(alert["body"]) ?? nonemptyString(aps["alert"])),
-            imageURL: absoluteURL(userInfo["image_url"]),
+            imageURL: firebaseImageURL(in: userInfo) ?? absoluteURL(userInfo["image_url"]),
             actionURL: absoluteURL(userInfo["action_url"]),
             data: data.strings,
             customData: data.json,
@@ -122,9 +127,7 @@ enum PushctlNotificationParser {
 
     private static func attachments(in options: [String: Any]) -> [PushctlNotificationAttachment] {
         (options["attachments"] as? [[String: Any]] ?? []).compactMap { attachment in
-            guard let url = absoluteURL(attachment["url"]),
-                  let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
-                  url.host != nil else { return nil }
+            guard let url = remoteAttachmentURL(attachment["url"]) else { return nil }
             return PushctlNotificationAttachment(
                 url: url,
                 id: nonemptyString(attachment["id"]),
@@ -134,6 +137,13 @@ enum PushctlNotificationParser {
                 thumbnailClippingRect: clippingRect(attachment["thumbnail_clipping_rect"])
             )
         }
+    }
+
+    static func remoteAttachmentURL(_ value: Any?) -> URL? {
+        guard let url = absoluteURL(value),
+              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              url.host != nil, url.user == nil, url.password == nil else { return nil }
+        return url
     }
 
     private static func clippingRect(_ value: Any?) -> PushctlAttachmentThumbnailRect? {

@@ -278,11 +278,11 @@ Pushctl.shared.remoteNotificationObserver = { userInfo, _ in
 
 ### Combining Firebase images with Pushctl actions
 
-Use one Notification Service Extension target. For messages with an FCM image, include `mutable-content: 1` and use `apns.fcm_options.image` when sending. Add `FirebaseMessaging` to the extension target and call `Messaging.serviceExtension().populateNotificationContent` with the mutable notification content. [Firebase image notifications](https://firebase.google.com/docs/cloud-messaging/ios/get-started#set-up-the-notification-service-extension)
+Use one extension that subclasses `PushctlNotificationServiceExtension`. Send a mutable alert with `aps["mutable-content"] = 1` and set `apns.fcm_options.image` when sending through FCM. The Pushctl extension downloads the Firebase image and handles Pushctl actions and attachments during the same invocation. The extension can display Firebase images for untracked alerts as well. [Firebase image options](https://firebase.google.com/docs/cloud-messaging/customize-messages/cross-platform#notification-message-with-a-custom-image)
 
-If your extension uses both helpers, run `PushctlNotificationServiceExtension.didReceive` first so it installs the Pushctl actions. Keep its returned content as the fallback. Pass a separate mutable copy of that result to Firebase's helper and preserve any Pushctl attachments you want to keep, since Firebase can replace the attachment array with its image. Use one guarded call to Apple's completion handler. On expiration, forward `serviceExtensionTimeWillExpire()` to the Pushctl superclass and deliver the latest available content. Ignore a Firebase completion that arrives after the alert has been handed back to iOS. [Firebase extension helper source](https://github.com/firebase/firebase-ios-sdk/blob/main/FirebaseMessaging/Sources/FIRMessagingExtensionHelper.m)
+For a tracked alert, `imageURL` prefers the Firebase image over the shared notification image. Pushctl preserves the explicit attachment order and appends a distinct Firebase image. When the Firebase image is the only attachment, the extension tries the shared image if the Firebase download fails. If Firebase Analytics delivery export is enabled in your extension, call `Messaging.serviceExtension().exportDeliveryMetricsToBigQuery(withMessageInfo:)` before calling the Pushctl superclass. [Firebase delivery metrics](https://firebase.google.com/docs/cloud-messaging/understand-delivery#enable_message_delivery_data_export)
 
-If you send the image as a Pushctl iOS attachment along with the buttons, the Pushctl service extension handles both with its built-in expiration path.
+If you used the Firebase `populateNotificationContent` helper alongside Pushctl to download the same image, remove that call to avoid downloading the image twice.
 
 ## Releasing
 
