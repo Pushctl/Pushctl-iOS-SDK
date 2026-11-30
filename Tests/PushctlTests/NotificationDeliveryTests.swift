@@ -11,14 +11,21 @@ final class NotificationDeliveryTests: XCTestCase {
         defer {
             sdk.notificationBackgroundReceived = nil
             sdk.backgroundNotificationHandler = nil
+            sdk.remoteNotificationObserver = nil
         }
 
         var observed: [PushctlNotification] = []
         var handled: [PushctlNotification] = []
+        var firebaseMessageId: String?
         sdk.notificationBackgroundReceived = { observed.append($0) }
         sdk.backgroundNotificationHandler = {
             handled.append($0)
             return .newData
+        }
+        sdk.remoteNotificationObserver = { userInfo, phase in
+            if case .background = phase, let messageId = userInfo["gcm.message_id"] as? String {
+                firebaseMessageId = messageId
+            }
         }
 
         let metadata = ["notification_id": "notification-1", "delivery_id": "delivery-1"]
@@ -28,10 +35,16 @@ final class NotificationDeliveryTests: XCTestCase {
             "_push": metadata,
             "aps": ["alert": "Mixed alert", "content-available": 1],
         ])
+        let outsidePushctl = await sdk.handleRemoteNotification([
+            "gcm.message_id": "firebase-background",
+            "aps": ["content-available": 1],
+        ])
 
         XCTAssertEqual(alert, .noData)
         XCTAssertEqual(silent, .newData)
         XCTAssertEqual(mixed, .newData)
+        XCTAssertEqual(outsidePushctl, .noData)
+        XCTAssertEqual(firebaseMessageId, "firebase-background")
         XCTAssertEqual(observed.map(\.isBackground), [true, false])
         XCTAssertEqual(observed, handled)
     }

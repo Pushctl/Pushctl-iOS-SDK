@@ -33,6 +33,20 @@ final class PushctlStore: @unchecked Sendable {
         set { lock.withLock { defaults.set(newValue, forKey: Keys.pushToken) } }
     }
 
+    var fcmRegistration: PushctlFCMRegistration? {
+        get {
+            lock.withLock {
+                guard let data = defaults.data(forKey: Keys.fcmRegistration) else { return nil }
+                return try? JSONDecoder().decode(PushctlFCMRegistration.self, from: data)
+            }
+        }
+        set {
+            lock.withLock {
+                defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Keys.fcmRegistration)
+            }
+        }
+    }
+
     var permission: PushctlPermission {
         get { lock.withLock { PushctlPermission(rawValue: defaults.string(forKey: Keys.permission) ?? "") ?? .unknown } }
         set { lock.withLock { defaults.set(newValue.rawValue, forKey: Keys.permission) } }
@@ -106,6 +120,7 @@ final class PushctlStore: @unchecked Sendable {
         static let installationId = "com.pushctl.installation_id"
         static let externalUserId = "com.pushctl.external_user_id"
         static let pushToken = "com.pushctl.push_token"
+        static let fcmRegistration = "com.pushctl.fcm_registration"
         static let permission = "com.pushctl.permission"
         static let isRegistered = "com.pushctl.is_registered"
         static let applicationKey = "com.pushctl.application_key"

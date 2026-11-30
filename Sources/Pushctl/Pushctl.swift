@@ -31,8 +31,12 @@ public final class Pushctl {
     public var subscriptionRegistered: ((PushctlSubscriptionState) -> Void)?
     public var registrationFailed: ((Error) -> Void)?
 
+    private let session: URLSession
     private var store: PushctlStore?
     private var client: PushctlAPIClient?
+    private var registrationTask: Task<Void, Error>?
+    private var registrationGeneration = UUID()
+    private var lastRegistrationRequest: UUID?
     private var registrationStatus: PushctlRegistrationStatus = .unregistered
     private var lastRegistrationError: Error?
     private var registrationWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
@@ -43,9 +47,13 @@ public final class Pushctl {
     private let notificationDelegate = PushctlNotificationDelegate()
     public var notificationPresentationOptions: ((PushctlNotification) -> UNNotificationPresentationOptions)?
     public var backgroundNotificationHandler: ((PushctlNotification) async -> UIBackgroundFetchResult)?
+    /// Supplies the original APNs payload for host integrations such as Firebase Analytics.
+    public var remoteNotificationObserver: (([AnyHashable: Any], PushctlRemoteNotificationPhase) -> Void)?
 #endif
 
-    private init() {}
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
 
     @available(iOSApplicationExtension, unavailable, message: "Initialize Pushctl in the containing app.")
     public static func initialize(
@@ -58,16 +66,7 @@ public final class Pushctl {
 
     @available(iOSApplicationExtension, unavailable, message: "Configure Pushctl in the containing app.")
     public func configure(_ configuration: PushctlConfiguration) {
-        let store = PushctlStore(appGroupIdentifier: configuration.appGroupIdentifier)
-        store.save(configuration: configuration)
-        for (category, urls) in unconfiguredActionURLs {
-            store.saveNotificationActionURLs(urls, category: category)
-        }
-        unconfiguredActionURLs.removeAll()
-        self.store = store
-        client = PushctlAPIClient(configuration: configuration, store: store)
-        registrationStatus = store.isRegistered ? .registered : .unregistered
-        lastRegistrationError = nil
+        let restoreInstallation = prepareInstallation(configuration)
 #if os(iOS)
         notificationDelegate.owner = self
         UNUserNotificationCenter.current().delegate = notificationDelegate
@@ -75,9 +74,28 @@ public final class Pushctl {
 #endif
         Task {
             await syncPermission()
-            await client?.flush()
-            if let token = store.pushToken {
-                try? await register(token: token)
+            await restoreInstallation()
+        }
+    }
+
+    func prepareInstallation(_ configuration: PushctlConfiguration) -> @MainActor () async -> Void {
+        let store = PushctlStore(appGroupIdentifier: configuration.appGroupIdentifier)
+        store.save(configuration: configuration)
+        for (category, urls) in unconfiguredActionURLs {
+            store.saveNotificationActionURLs(urls, category: category)
+        }
+        unconfiguredActionURLs.removeAll()
+        let client = PushctlAPIClient(configuration: configuration, store: store, session: session)
+        self.store = store
+        self.client = client
+        registrationStatus = store.isRegistered ? .registered : .unregistered
+        lastRegistrationError = nil
+        let savedToken = store.pushToken
+
+        return { [weak self] in
+            await client.flush()
+            if let self, self.client === client, let savedToken, store.pushToken == savedToken {
+                try? await register(token: savedToken)
             }
         }
     }
@@ -100,6 +118,7 @@ public final class Pushctl {
     }
 
     public func handleRemoteNotification(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        remoteNotificationObserver?(userInfo, .background)
         guard let notification = PushctlNotificationParser.parse(userInfo), notification.allowsBackgroundDelivery else {
             return .noData
         }
@@ -130,27 +149,95 @@ public final class Pushctl {
         precondition(!token.isEmpty, "token must not be empty")
         if store.pushToken != token {
             store.isRegistered = false
+            registrationGeneration = UUID()
         }
         store.pushToken = token
-        registrationStatus = .registering
-        lastRegistrationError = nil
+        try await synchronizeRegistration(store: store, client: client, announcesAPNs: true)
+    }
 
-        do {
-            try await client.register(token: token)
-            store.isRegistered = true
-            registrationStatus = .registered
-            resumeRegistrationWaiters()
-            if let state = subscriptionState {
-                subscriptionRegistered?(state)
-            }
-        } catch {
-            store.isRegistered = false
-            registrationStatus = .failed
-            lastRegistrationError = error
-            resumeRegistrationWaiters(throwing: error)
-            registrationFailed?(error)
-            throw error
+    /// Registers the FCM token supplied by the host application's Firebase Messaging SDK.
+    public func registerFCMToken(_ token: String) async throws {
+        guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw PushctlRegistrationError.invalidFCMIdentifier
         }
+        try await changeFCMRegistration(.token(token))
+    }
+
+    /// Registers a Firebase installation ID after Firebase Messaging has registered it for delivery.
+    public func registerFCMInstallationId(_ identifier: String) async throws {
+        guard !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw PushctlRegistrationError.invalidFCMIdentifier
+        }
+        try await changeFCMRegistration(.installationId(identifier))
+    }
+
+    /// Removes the installation's Pushctl FCM address while leaving its APNs registration available.
+    public func unregisterFCM() async throws {
+        try await changeFCMRegistration(.removed)
+    }
+
+    private func changeFCMRegistration(_ registration: PushctlFCMRegistration) async throws {
+        guard let store, let client else { throw PushctlRegistrationError.notInitialized }
+        store.fcmRegistration = registration
+        try await synchronizeRegistration(store: store, client: client, announcesAPNs: false)
+    }
+
+    private func synchronizeRegistration(store: PushctlStore, client: PushctlAPIClient, announcesAPNs: Bool) async throws {
+        guard let token = store.pushToken else { return }
+        let fcmRegistration = store.fcmRegistration
+        let generation = registrationGeneration
+        let request = UUID()
+        lastRegistrationRequest = request
+        if announcesAPNs || !store.isRegistered {
+            registrationStatus = .registering
+            lastRegistrationError = nil
+        }
+
+        // Installation PUTs must finish in the order that their APNs/FCM pairs were saved.
+        let previous = registrationTask
+        let registration = Task {
+            _ = try? await previous?.value
+            let fcmError: PushctlAPIError?
+            do {
+                do {
+                    try await client.register(token: token, fcmRegistration: fcmRegistration)
+                    fcmError = nil
+                } catch let error as PushctlAPIError where fcmRegistration != nil && error.statusCode == 422 {
+                    // A rejected secondary provider must not prevent APNs registration.
+                    if !store.isRegistered {
+                        try await client.register(token: token)
+                    }
+                    fcmError = error
+                }
+            } catch {
+                if self.client === client, registrationGeneration == generation, lastRegistrationRequest == request {
+                    if store.isRegistered && (!announcesAPNs || fcmRegistration != nil) {
+                        registrationStatus = .registered
+                    } else {
+                        store.isRegistered = false
+                        registrationStatus = .failed
+                        lastRegistrationError = error
+                        resumeRegistrationWaiters(throwing: error)
+                        registrationFailed?(error)
+                    }
+                }
+                throw error
+            }
+
+            if self.client === client, registrationGeneration == generation {
+                let newlyRegistered = !store.isRegistered
+                store.isRegistered = true
+                registrationStatus = .registered
+                lastRegistrationError = nil
+                resumeRegistrationWaiters()
+                if (announcesAPNs || newlyRegistered), let state = subscriptionState {
+                    subscriptionRegistered?(state)
+                }
+            }
+            if !announcesAPNs, let fcmError { throw fcmError }
+        }
+        registrationTask = registration
+        try await registration.value
     }
 
     public func waitForRegistration(timeout: TimeInterval = 15) async throws {
@@ -181,6 +268,7 @@ public final class Pushctl {
     public func reportRemoteNotificationRegistrationFailure(_ error: Error) {
         guard let store else { return }
         let registrationError = PushctlRegistrationError.remoteNotifications(error)
+        registrationGeneration = UUID()
         store.isRegistered = false
         registrationStatus = .failed
         lastRegistrationError = registrationError
@@ -349,9 +437,13 @@ final class PushctlNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        guard let parsed = PushctlNotificationParser.parse(notification.request.content) else { return [] }
+        let content = notification.request.content
+        let payload = NotificationPayload(userInfo: content.userInfo)
+        let parsed = PushctlNotificationParser.parse(content)
         return await MainActor.run { [weak self] in
             guard let owner = self?.owner else { return [] }
+            owner.remoteNotificationObserver?(payload.userInfo, .foreground)
+            guard let parsed else { return [] }
             owner.report(.received, notification: parsed)
             owner.notificationWillDisplay?(parsed)
             let options = owner.notificationPresentationOptions?(parsed) ?? [.banner, .list, .sound, .badge]
@@ -367,13 +459,19 @@ final class PushctlNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
-        let parsed = PushctlNotificationParser.parse(response.notification.request.content)
+        let content = response.notification.request.content
+        let payload = NotificationPayload(userInfo: content.userInfo)
+        let parsed = PushctlNotificationParser.parse(content)
         let actionId = response.actionIdentifier
         let input = (response as? UNTextInputNotificationResponse)?.userText
         Task { @MainActor [weak self] in
             // UIKit restores the app's launch state in this completion and requires the main queue.
             defer { completionHandler() }
-            guard let parsed, let owner = self?.owner else { return }
+            guard let owner = self?.owner else { return }
+            if actionId != UNNotificationDismissActionIdentifier {
+                owner.remoteNotificationObserver?(payload.userInfo, .response)
+            }
+            guard let parsed else { return }
             switch actionId {
             case UNNotificationDismissActionIdentifier:
                 owner.report(.dismissed, notification: parsed)
@@ -393,6 +491,11 @@ final class PushctlNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
                 await owner.didSelectNotificationAction(event)
             }
         }
+    }
+
+    // UNNotificationContent supplies an immutable property list that is handed to the main actor.
+    private struct NotificationPayload: @unchecked Sendable {
+        let userInfo: [AnyHashable: Any]
     }
 }
 #endif

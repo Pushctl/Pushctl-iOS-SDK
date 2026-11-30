@@ -27,6 +27,7 @@ public enum PushctlRegistrationStatus: String, Sendable {
 public enum PushctlRegistrationError: LocalizedError, Sendable {
     case notInitialized
     case notRegistered
+    case invalidFCMIdentifier
     case timedOut
     case remoteNotifications(Error)
 
@@ -36,6 +37,8 @@ public enum PushctlRegistrationError: LocalizedError, Sendable {
             "Call Pushctl.initialize() first."
         case .notRegistered:
             "The installation has not been registered with Pushctl yet."
+        case .invalidFCMIdentifier:
+            "Provide the FCM token or Firebase installation ID returned by Firebase Messaging."
         case .timedOut:
             "Timed out waiting for an APNs token and confirmed Pushctl registration. Verify that the AppDelegate forwards the APNs registration callbacks."
         case let .remoteNotifications(error):
@@ -43,6 +46,28 @@ public enum PushctlRegistrationError: LocalizedError, Sendable {
         }
     }
 }
+
+enum PushctlFCMRegistration: Codable, Sendable {
+    case token(String)
+    case installationId(String)
+    case removed
+
+    var requestValue: Any {
+        switch self {
+        case let .token(identifier): ["type": "fcm_token", "identifier": identifier]
+        case let .installationId(identifier): ["type": "fcm_fid", "identifier": identifier]
+        case .removed: NSNull()
+        }
+    }
+}
+
+#if os(iOS)
+public enum PushctlRemoteNotificationPhase: Sendable {
+    case foreground
+    case background
+    case response
+}
+#endif
 
 public struct PushctlNotification: Sendable, Equatable {
     public let notificationId: String

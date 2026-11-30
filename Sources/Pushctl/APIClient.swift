@@ -11,9 +11,9 @@ actor PushctlAPIClient {
         self.session = session
     }
 
-    func register(token: String) async throws {
+    func register(token: String, fcmRegistration: PushctlFCMRegistration? = nil) async throws {
         let info = Bundle.main.infoDictionary
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "user_id": store.externalUserId ?? NSNull(),
             "platform": "ios",
             "provider": ["type": "apns_token", "identifier": token],
@@ -27,6 +27,7 @@ actor PushctlAPIClient {
                 "capabilities": ["notification_options_v1"],
             ],
         ]
+        body["fcm_provider"] = fcmRegistration?.requestValue
         try await request(method: "PUT", path: "installations/\(store.installationId)", body: body)
         await flush()
     }

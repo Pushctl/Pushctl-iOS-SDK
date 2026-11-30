@@ -231,6 +231,59 @@ Keep the observation tasks while they are needed. Handle registration errors so 
 
 Apple lists an [iOS 27 issue with Now Playing token environments](https://developer.apple.com/documentation/ios-ipados-release-notes/ios-ipados-27-release-notes) for which both token types use production APNs even with the development entitlement. Use the production APNs environment when testing on affected versions.
 
+## Optional Firebase Cloud Messaging
+
+Pushctl can register an FCM address alongside the installation's APNs token. The host app adds `FirebaseMessaging`, configures its Firebase project and APNs credentials, and owns Firebase registration. Initialize Pushctl in `application(_:didFinishLaunchingWithOptions:)` so it receives cold-start taps. Set `FirebaseAppDelegateProxyEnabled` to `NO` in the app's `Info.plist` and leave the `UNUserNotificationCenter` delegate assigned by Pushctl. [Firebase setup](https://firebase.google.com/docs/cloud-messaging/ios/get-started)
+
+After `FirebaseApp.configure()`, set `Messaging.messaging().delegate` to the app's `MessagingDelegate`. Map the APNs token in the app delegate and forward it to Pushctl as well.
+
+```swift
+func application(
+    _ application: UIApplication,
+    didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+) {
+    Messaging.messaging().apnsToken = deviceToken
+    Pushctl.shared.setDeviceToken(deviceToken)
+}
+```
+
+Choose the Firebase callback for the registration mode enabled in your app. For FID mode, set `FirebaseMessagingInstallationIdEnabled` to `YES` in the app's `Info.plist` and use `messaging(_:didReceiveRegistration:)`. Pass the FID returned by Firebase Messaging after registration completes.
+
+```swift
+nonisolated func messaging(_ messaging: Messaging, didReceiveRegistration installationId: String?) {
+    guard let installationId else { return }
+    Task { @MainActor in
+        do {
+            try await Pushctl.shared.registerFCMInstallationId(installationId)
+        } catch {
+            print("Pushctl FCM registration failed: \(error.localizedDescription)")
+        }
+    }
+}
+```
+
+In legacy token mode, use `messaging(_:didReceiveRegistrationToken:)` and call `try await Pushctl.shared.registerFCMToken(token)` from the main actor. Forward the startup callback and every rotation. When Firebase auto-initialization is disabled, start registration after assigning `Messaging.messaging().apnsToken`. For FID mode use `Messaging.messaging().register(completion:)`. [Firebase Messaging delegate reference](https://firebase.google.com/docs/reference/swift/firebasemessaging/api/reference/Protocols/MessagingDelegate)
+
+Pushctl saves the Firebase address even when APNs registration is still pending and uploads it once an APNs token is available. When the APNs token is available, an explicit FCM registration call awaits the API update. Call `try await Pushctl.shared.unregisterFCM()` to remove the FCM address and keep APNs delivery. If the app lets users opt out of Firebase delivery, keep Firebase registration and callback forwarding disabled until they opt in again.
+
+To forward Firebase Analytics for foreground receipt, background fetch callbacks, and notification or action taps, install the raw observer during native startup after initializing Firebase. Continue forwarding background fetch through the existing `handleRemoteNotification` integration. Use `notificationOpened` and `notificationAction` for the app's routing and reply logic.
+
+```swift
+Pushctl.shared.remoteNotificationObserver = { userInfo, _ in
+    if userInfo["gcm.message_id"] != nil {
+        Messaging.messaging().appDidReceiveMessage(userInfo)
+    }
+}
+```
+
+### Combining Firebase images with Pushctl actions
+
+Use one Notification Service Extension target. For messages with an FCM image, include `mutable-content: 1` and use `apns.fcm_options.image` when sending. Add `FirebaseMessaging` to the extension target and call `Messaging.serviceExtension().populateNotificationContent` with the mutable notification content. [Firebase image notifications](https://firebase.google.com/docs/cloud-messaging/ios/get-started#set-up-the-notification-service-extension)
+
+If your extension uses both helpers, run `PushctlNotificationServiceExtension.didReceive` first so it installs the Pushctl actions. Keep its returned content as the fallback. Pass a separate mutable copy of that result to Firebase's helper and preserve any Pushctl attachments you want to keep, since Firebase can replace the attachment array with its image. Use one guarded call to Apple's completion handler. On expiration, forward `serviceExtensionTimeWillExpire()` to the Pushctl superclass and deliver the latest available content. Ignore a Firebase completion that arrives after the alert has been handed back to iOS. [Firebase extension helper source](https://github.com/firebase/firebase-ios-sdk/blob/main/FirebaseMessaging/Sources/FIRMessagingExtensionHelper.m)
+
+If you send the image as a Pushctl iOS attachment along with the buttons, the Pushctl service extension handles both with its built-in expiration path.
+
 ## Releasing
 
 Update `Pushctl.podspec` and the SDK version metadata to the intended version, then push the matching semantic-version tag. The workflow tests SwiftPM, the iOS build, and the podspec; it publishes to CocoaPods when `COCOAPODS_TRUNK_TOKEN` is configured.
