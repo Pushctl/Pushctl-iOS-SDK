@@ -110,7 +110,18 @@ await Pushctl.shared.registerNotificationCategory(
 )
 ```
 
-Select `ORDER_READY` as the iOS category when sending. `registerNotificationCategories` also accepts app-defined `UNNotificationCategory` values, including native category options. On iOS 15+, use `sf:cart` for an SF Symbol icon or use a bundled image name. The SDK stores configured button URLs so they are available when a tap launches a terminated app. Open and action events buffer in memory until the corresponding listener is attached. Pushctl reports the action ID in delivery analytics. Reply text is only available to your app callbacks.
+Select `ORDER_READY` as the iOS category when sending. On iOS 15+, use `sf:cart` for an SF Symbol icon or use a bundled image name. The SDK stores configured button URLs so they are available when a tap launches a terminated app. Open and action events buffer in memory until the corresponding listener is attached. Pushctl reports the action ID in delivery analytics. Reply text is only available to your app callbacks.
+
+Use the `options` overload to configure an iOS category with Pushctl buttons. Pass any `UNNotificationCategoryOptions`, including `.customDismissAction`, `.allowInCarPlay`, `.hiddenPreviewsShowTitle`, and `.hiddenPreviewsShowSubtitle`. You can also supply `intentIdentifiers`, `hiddenPreviewsBodyPlaceholder`, and `categorySummaryFormat`. iOS uses the category options alongside the device settings and app capabilities. The `customDismissAction` overload remains available when you only need dismissal handling. Pass app-defined `UNNotificationCategory` values directly to `registerNotificationCategories`. [Apple notification category options](https://developer.apple.com/documentation/usernotifications/unnotificationcategoryoptions)
+
+```swift
+await Pushctl.shared.registerNotificationCategory(
+    identifier: "ORDER_READY",
+    buttons: [PushctlNotificationButton(id: "view_order", text: "View order")],
+    options: [.customDismissAction, .hiddenPreviewsShowTitle],
+    hiddenPreviewsBodyPlaceholder: "%u order updates"
+)
+```
 
 To offer an in-app notification settings link from iOS, request permission with `.providesAppNotificationSettings` and set `Pushctl.shared.notificationSettingsOpened` to open your settings screen. The callback receives the tracked notification for an inline settings request, when available. It receives `nil` when the request starts in iOS Settings. [Apple notification settings option](https://developer.apple.com/documentation/usernotifications/unauthorizationoptions/providesappnotificationsettings)
 

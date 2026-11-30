@@ -214,15 +214,28 @@ final class NotificationParserTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeCategoryBuildsTextAndBackgroundActions() throws {
-        let category = PushctlNotificationCategories.makeCategory(identifier: "ORDERS", buttons: [
-            .init(id: "view", text: "View"),
-            .init(id: "reply", text: "Reply", behavior: .background, input: .init(buttonText: "Send"), authenticationRequired: true),
-            .init(id: "reply", text: "Duplicate"),
-        ], options: .customDismissAction)
+    func testNativeCategoryBuildsOptionsAndActions() throws {
+        let options: UNNotificationCategoryOptions = [
+            .customDismissAction, .allowInCarPlay, .hiddenPreviewsShowTitle, .hiddenPreviewsShowSubtitle,
+        ]
+        let category = PushctlNotificationCategories.makeCategory(
+            identifier: "ORDERS",
+            buttons: [
+                .init(id: "view", text: "View"),
+                .init(id: "reply", text: "Reply", behavior: .background, input: .init(buttonText: "Send"), authenticationRequired: true),
+                .init(id: "reply", text: "Duplicate"),
+            ],
+            options: options,
+            intentIdentifiers: ["INSendMessageIntent"],
+            hiddenPreviewsBodyPlaceholder: "%u order updates",
+            categorySummaryFormat: "%u updates from %@"
+        )
 
         XCTAssertEqual(category.actions.count, 2)
-        XCTAssertTrue(category.options.contains(.customDismissAction))
+        XCTAssertEqual(category.options, options)
+        XCTAssertEqual(category.intentIdentifiers, ["INSendMessageIntent"])
+        XCTAssertEqual(category.hiddenPreviewsBodyPlaceholder, "%u order updates")
+        XCTAssertEqual(category.categorySummaryFormat, "%u updates from %@")
         XCTAssertTrue(category.actions[0].options.contains(.foreground))
         let reply = try XCTUnwrap(category.actions.last as? UNTextInputNotificationAction)
         XCTAssertEqual(reply.identifier, "reply")

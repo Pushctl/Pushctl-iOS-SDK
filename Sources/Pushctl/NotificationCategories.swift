@@ -17,11 +17,29 @@ extension Pushctl {
         buttons: [PushctlNotificationButton],
         customDismissAction: Bool = false
     ) async {
+        await registerNotificationCategory(
+            identifier: identifier,
+            buttons: buttons,
+            options: customDismissAction ? .customDismissAction : []
+        )
+    }
+
+    public func registerNotificationCategory(
+        identifier: String,
+        buttons: [PushctlNotificationButton],
+        options: UNNotificationCategoryOptions,
+        intentIdentifiers: [String] = [],
+        hiddenPreviewsBodyPlaceholder: String? = nil,
+        categorySummaryFormat: String? = nil
+    ) async {
         guard !identifier.isEmpty else { return }
         let category = PushctlNotificationCategories.makeCategory(
             identifier: identifier,
             buttons: buttons,
-            options: customDismissAction ? .customDismissAction : []
+            options: options,
+            intentIdentifiers: intentIdentifiers,
+            hiddenPreviewsBodyPlaceholder: hiddenPreviewsBodyPlaceholder,
+            categorySummaryFormat: categorySummaryFormat
         )
         await PushctlNotificationCategories.register([category]) {
             self.rememberNotificationActions(category: identifier, buttons: buttons)
@@ -73,7 +91,10 @@ enum PushctlNotificationCategories {
     static func makeCategory(
         identifier: String,
         buttons: [PushctlNotificationButton],
-        options: UNNotificationCategoryOptions
+        options: UNNotificationCategoryOptions,
+        intentIdentifiers: [String] = [],
+        hiddenPreviewsBodyPlaceholder: String? = nil,
+        categorySummaryFormat: String? = nil
     ) -> UNNotificationCategory {
         var actionIds: Set<String> = [UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier]
         let actions = buttons.compactMap { button -> UNNotificationAction? in
@@ -99,7 +120,14 @@ enum PushctlNotificationCategories {
             }
             return UNNotificationAction(identifier: button.id, title: button.text, options: options, icon: icon)
         }
-        return UNNotificationCategory(identifier: identifier, actions: actions, intentIdentifiers: [], options: options)
+        return UNNotificationCategory(
+            identifier: identifier,
+            actions: actions,
+            intentIdentifiers: intentIdentifiers,
+            hiddenPreviewsBodyPlaceholder: hiddenPreviewsBodyPlaceholder,
+            categorySummaryFormat: categorySummaryFormat,
+            options: options
+        )
     }
 }
 #endif
