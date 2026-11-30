@@ -213,7 +213,7 @@ public final class Pushctl {
         targetId: String,
         identifier: Data
     ) async throws -> PushctlPushTarget {
-        try await registerPushTarget(type, targetId: targetId, identifier: identifier.map { String(format: "%02x", $0) }.joined())
+        try await pushTargetRegistrar().registerPushTarget(type, targetId: targetId, identifier: identifier)
     }
 
     @discardableResult
@@ -222,15 +222,16 @@ public final class Pushctl {
         targetId: String,
         identifier: String
     ) async throws -> PushctlPushTarget {
-        guard let store, let client else { throw PushctlRegistrationError.notInitialized }
-        guard store.isRegistered else { throw PushctlRegistrationError.notRegistered }
-        return try await client.registerPushTarget(type: type, targetId: targetId, identifier: identifier)
+        try await pushTargetRegistrar().registerPushTarget(type, targetId: targetId, identifier: identifier)
     }
 
     public func removePushTarget(targetId: String) async throws {
+        try await pushTargetRegistrar().removePushTarget(targetId: targetId)
+    }
+
+    private func pushTargetRegistrar() throws -> PushctlPushTargetRegistrar {
         guard let store, let client else { throw PushctlRegistrationError.notInitialized }
-        guard store.isRegistered else { throw PushctlRegistrationError.notRegistered }
-        try await client.removePushTarget(targetId: targetId)
+        return PushctlPushTargetRegistrar(store: store, client: client)
     }
 
     public var subscriptionState: PushctlSubscriptionState? {

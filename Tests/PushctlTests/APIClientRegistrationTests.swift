@@ -71,6 +71,83 @@ final class APIClientRegistrationTests: XCTestCase {
         await fulfillment(of: [registration, removal], timeout: 1, enforceOrder: true)
     }
 
+    func testSharedRegistrarRegistersAndRotatesNowPlayingTokensForTheExistingInstallation() async throws {
+        let suite = "com.pushctl.tests.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let store = PushctlStore(appGroupIdentifier: suite)
+        let installationId = store.installationId
+        store.save(configuration: .init(
+            applicationKey: "push_test_shared_key", apiURL: URL(string: "http://localhost/api/v1")!, appGroupIdentifier: suite
+        ))
+        store.isRegistered = true
+
+        let start = expectation(description: "start token")
+        let update = expectation(description: "session token")
+        let rotation = expectation(description: "replaced session token")
+        let removal = expectation(description: "ended session target removal")
+        URLProtocolStub.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let targetId = url.lastPathComponent
+            XCTAssertEqual(url.path, "/api/v1/installations/\(installationId)/push-targets/\(targetId)")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer push_test_shared_key")
+            if request.httpMethod == "DELETE" {
+                XCTAssertEqual(targetId, "session-123")
+                removal.fulfill()
+                return (HTTPURLResponse(url: url, statusCode: 204, httpVersion: nil, headerFields: nil)!, Data())
+            }
+
+            XCTAssertEqual(request.httpMethod, "PUT")
+            let body = try Self.jsonBody(request)
+            let type = try XCTUnwrap(body["type"] as? String)
+            switch (targetId, type, body["identifier"] as? String) {
+            case ("media-start", "now_playing_start", "a801"): start.fulfill()
+            case ("session-123", "now_playing_update", "12b4"): update.fulfill()
+            case ("session-123", "now_playing_update", "21c4"): rotation.fulfill()
+            default: XCTFail("Unexpected Now Playing target request \(body)")
+            }
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let payload = ["data": ["id": "server-\(targetId)", "type": type, "target_id": targetId]]
+            return (response, try JSONSerialization.data(withJSONObject: payload))
+        }
+
+        let sessionConfiguration = URLSessionConfiguration.ephemeral
+        sessionConfiguration.protocolClasses = [URLProtocolStub.self]
+        let registrar = try PushctlPushTargetRegistrar(appGroupIdentifier: suite, session: URLSession(configuration: sessionConfiguration))
+        let startTarget = try await registrar.registerPushTarget(.nowPlayingStart, targetId: "media-start", identifier: Data([0xa8, 0x01]))
+        let updateTarget = try await registrar.registerPushTarget(.nowPlayingUpdate, targetId: "session-123", identifier: Data([0x12, 0xb4]))
+        let rotatedTarget = try await registrar.registerPushTarget(.nowPlayingUpdate, targetId: "session-123", identifier: Data([0x21, 0xc4]))
+
+        XCTAssertEqual(startTarget.type, .nowPlayingStart)
+        XCTAssertEqual(updateTarget.type, .nowPlayingUpdate)
+        XCTAssertEqual(rotatedTarget, updateTarget)
+        try await registrar.removePushTarget(targetId: "session-123")
+        await fulfillment(of: [start, update, rotation, removal], timeout: 1, enforceOrder: true)
+    }
+
+    func testSharedRegistrarRequiresAnAppGroupConfigurationAndConfirmedRegistration() async throws {
+        let suite = "com.pushctl.tests.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        XCTAssertThrowsError(try PushctlPushTargetRegistrar(appGroupIdentifier: suite)) { error in
+            guard case PushctlPushTargetError.appGroupNotConfigured = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+
+        let store = PushctlStore(appGroupIdentifier: suite)
+        store.save(configuration: .init(
+            applicationKey: "push_test_shared_key", apiURL: URL(string: "http://localhost/api/v1")!, appGroupIdentifier: suite
+        ))
+        let registrar = try PushctlPushTargetRegistrar(appGroupIdentifier: suite)
+        do {
+            try await registrar.registerPushTarget(.nowPlayingUpdate, targetId: "session-123", identifier: Data([1]))
+            XCTFail("Expected an unregistered installation to be rejected")
+        } catch PushctlRegistrationError.notRegistered {
+            return
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
     func testRejectsAProviderTargetIdThatCannotBeUsedAsAPathSegment() async {
         do {
             _ = try await makeClient().registerPushTarget(type: .voip, targetId: "parent/call", identifier: "123")

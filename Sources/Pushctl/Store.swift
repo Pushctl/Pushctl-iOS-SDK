@@ -8,6 +8,12 @@ final class PushctlStore: @unchecked Sendable {
         defaults = appGroupIdentifier.flatMap(UserDefaults.init(suiteName:)) ?? .standard
     }
 
+    init?(sharedAppGroupIdentifier: String) {
+        guard !sharedAppGroupIdentifier.isEmpty,
+              let defaults = UserDefaults(suiteName: sharedAppGroupIdentifier) else { return nil }
+        self.defaults = defaults
+    }
+
     var installationId: String {
         lock.withLock {
             if let value = defaults.string(forKey: Keys.installationId) { return value }
@@ -45,12 +51,13 @@ final class PushctlStore: @unchecked Sendable {
         }
     }
 
-    static func savedConfiguration(appGroupIdentifier: String?) -> PushctlConfiguration? {
-        let defaults = appGroupIdentifier.flatMap(UserDefaults.init(suiteName:)) ?? .standard
-        guard let key = defaults.string(forKey: Keys.applicationKey),
-              let urlString = defaults.string(forKey: Keys.apiURL),
-              let url = URL(string: urlString) else { return nil }
-        return PushctlConfiguration(applicationKey: key, apiURL: url, appGroupIdentifier: appGroupIdentifier)
+    func savedConfiguration(appGroupIdentifier: String) -> PushctlConfiguration? {
+        lock.withLock {
+            guard let key = defaults.string(forKey: Keys.applicationKey),
+                  let urlString = defaults.string(forKey: Keys.apiURL),
+                  let url = URL(string: urlString) else { return nil }
+            return PushctlConfiguration(applicationKey: key, apiURL: url, appGroupIdentifier: appGroupIdentifier)
+        }
     }
 
     func enqueue(_ event: [String: Any]) {

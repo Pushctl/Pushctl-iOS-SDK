@@ -50,8 +50,8 @@ open class PushctlNotificationServiceExtension: UNNotificationServiceExtension {
         handler: @escaping (UNNotificationContent) -> Void
     ) -> (UNNotificationContent) -> Void {
         guard let appGroup = Bundle.main.object(forInfoDictionaryKey: "PushctlAppGroupIdentifier") as? String,
-              let configuration = PushctlStore.savedConfiguration(appGroupIdentifier: appGroup) else { return handler }
-        let store = PushctlStore(appGroupIdentifier: appGroup)
+              let store = PushctlStore(sharedAppGroupIdentifier: appGroup),
+              let configuration = store.savedConfiguration(appGroupIdentifier: appGroup) else { return handler }
         let client = PushctlAPIClient(configuration: configuration, store: store)
         store.enqueue(PushctlEventFactory.make(type: .received, notification: notification, store: store))
         return { content in
