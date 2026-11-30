@@ -26,13 +26,26 @@ extension Pushctl {
 
 @MainActor
 enum PushctlNotificationCategories {
+    private static var pendingRegistration: Task<Void, Never>?
+
     static func register(_ categories: Set<UNNotificationCategory>) async {
         guard !categories.isEmpty else { return }
-        let center = UNUserNotificationCenter.current()
-        let existing = await center.notificationCategories()
-        guard !Task.isCancelled else { return }
-        let identifiers = Set(categories.map(\.identifier))
-        center.setNotificationCategories(existing.filter { !identifiers.contains($0.identifier) }.union(categories))
+        let previous = pendingRegistration
+        let registration = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let center = UNUserNotificationCenter.current()
+            let existing = await center.notificationCategories()
+            guard !Task.isCancelled else { return }
+            let identifiers = Set(categories.map(\.identifier))
+            center.setNotificationCategories(existing.filter { !identifiers.contains($0.identifier) }.union(categories))
+        }
+        pendingRegistration = registration
+        await withTaskCancellationHandler {
+            await registration.value
+        } onCancel: {
+            registration.cancel()
+        }
     }
 
     static func registerDynamicCategory(for buttons: [PushctlNotificationButton]) async -> String? {

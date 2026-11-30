@@ -1,0 +1,92 @@
+#if os(iOS)
+import UIKit
+@preconcurrency import UserNotifications
+import XCTest
+@testable import Pushctl
+
+final class NotificationDeliveryTests: XCTestCase {
+    @MainActor
+    func testBackgroundDelegateDeliversSilentAndMixedNotifications() async {
+        let sdk = Pushctl.shared
+        defer {
+            sdk.notificationBackgroundReceived = nil
+            sdk.backgroundNotificationHandler = nil
+        }
+
+        var observed: [PushctlNotification] = []
+        var handled: [PushctlNotification] = []
+        sdk.notificationBackgroundReceived = { observed.append($0) }
+        sdk.backgroundNotificationHandler = {
+            handled.append($0)
+            return .newData
+        }
+
+        let metadata = ["notification_id": "notification-1", "delivery_id": "delivery-1"]
+        let alert = await sdk.handleRemoteNotification(["_push": metadata, "aps": ["alert": "Alert"]])
+        let silent = await sdk.handleRemoteNotification(["_push": metadata, "aps": ["content-available": 1]])
+        let mixed = await sdk.handleRemoteNotification([
+            "_push": metadata,
+            "aps": ["alert": "Mixed alert", "content-available": 1],
+        ])
+
+        XCTAssertEqual(alert, .noData)
+        XCTAssertEqual(silent, .newData)
+        XCTAssertEqual(mixed, .newData)
+        XCTAssertEqual(observed.map(\.isBackground), [true, false])
+        XCTAssertEqual(observed, handled)
+    }
+
+    func testServiceExtensionKeepsTheExplicitCategoryWhenButtonsArePresent() {
+        let service = ExampleNotificationService()
+        let content = UNMutableNotificationContent()
+        content.title = "Order ready"
+        content.categoryIdentifier = "REGISTERED_ORDERS"
+        content.userInfo = [
+            "_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"],
+            "_push_options": ["buttons": [["id": "reply", "text": "Reply"]]],
+        ]
+        let request = UNNotificationRequest(identifier: "order-1", content: content, trigger: nil)
+        let completion = expectation(description: "Content is returned exactly once")
+        completion.assertForOverFulfill = true
+
+        service.didReceive(request) { result in
+            XCTAssertEqual(result.categoryIdentifier, "REGISTERED_ORDERS")
+            XCTAssertEqual(result.title, "Order ready")
+            XCTAssertEqual(result.subtitle, "Customized by the app extension")
+            completion.fulfill()
+        }
+        service.serviceExtensionTimeWillExpire()
+
+        wait(for: [completion], timeout: 1)
+    }
+
+    func testExtensionTimeLimitReturnsTheAlertExactlyOnce() async {
+        let service = PushctlNotificationServiceExtension()
+        let content = UNMutableNotificationContent()
+        content.title = "Keep the alert"
+        content.userInfo = [
+            "_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"],
+            "_push_options": ["attachments": [["url": "http://127.0.0.1:9/unavailable.png"]]],
+        ]
+        let request = UNNotificationRequest(identifier: "fallback-1", content: content, trigger: nil)
+        let completion = expectation(description: "The best available alert is returned once")
+        completion.assertForOverFulfill = true
+
+        service.didReceive(request) { result in
+            XCTAssertEqual(result.title, "Keep the alert")
+            XCTAssertTrue(result.attachments.isEmpty)
+            completion.fulfill()
+        }
+        service.serviceExtensionTimeWillExpire()
+        service.serviceExtensionTimeWillExpire()
+
+        await fulfillment(of: [completion], timeout: 1)
+    }
+}
+
+private final class ExampleNotificationService: PushctlNotificationServiceExtension {
+    override func customizeNotification(_ content: UNMutableNotificationContent, notification: PushctlNotification) {
+        content.subtitle = "Customized by the app extension"
+    }
+}
+#endif
