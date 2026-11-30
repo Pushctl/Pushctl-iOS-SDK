@@ -5,7 +5,11 @@ import Foundation
 
 extension Pushctl {
     public func registerNotificationCategories(_ categories: Set<UNNotificationCategory>) async {
-        await PushctlNotificationCategories.register(categories)
+        await PushctlNotificationCategories.register(categories) {
+            for category in categories {
+                self.rememberNotificationActions(category: category.identifier, buttons: [])
+            }
+        }
     }
 
     public func registerNotificationCategory(
@@ -14,13 +18,14 @@ extension Pushctl {
         customDismissAction: Bool = false
     ) async {
         guard !identifier.isEmpty else { return }
-        rememberNotificationActions(category: identifier, buttons: buttons)
         let category = PushctlNotificationCategories.makeCategory(
             identifier: identifier,
             buttons: buttons,
             options: customDismissAction ? .customDismissAction : []
         )
-        await registerNotificationCategories([category])
+        await PushctlNotificationCategories.register([category]) {
+            self.rememberNotificationActions(category: identifier, buttons: buttons)
+        }
     }
 }
 
@@ -28,7 +33,7 @@ extension Pushctl {
 enum PushctlNotificationCategories {
     private static var pendingRegistration: Task<Void, Never>?
 
-    static func register(_ categories: Set<UNNotificationCategory>) async {
+    static func register(_ categories: Set<UNNotificationCategory>, onRegistration: (() -> Void)? = nil) async {
         guard !categories.isEmpty else { return }
         let previous = pendingRegistration
         let registration = Task {
@@ -39,6 +44,7 @@ enum PushctlNotificationCategories {
             guard !Task.isCancelled else { return }
             let identifiers = Set(categories.map(\.identifier))
             center.setNotificationCategories(existing.filter { !identifiers.contains($0.identifier) }.union(categories))
+            onRegistration?()
         }
         pendingRegistration = registration
         await withTaskCancellationHandler {

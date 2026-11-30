@@ -38,7 +38,7 @@ public final class Pushctl {
     private var registrationWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var pendingOpens: [PushctlNotification] = []
     private var pendingActions: [PushctlNotificationActionEvent] = []
-    private var registeredActionURLs: [String: [String: URL]] = [:]
+    private var unconfiguredActionURLs: [String: [String: URL]] = [:]
 #if os(iOS)
     private let notificationDelegate = PushctlNotificationDelegate()
     public var notificationPresentationOptions: ((PushctlNotification) -> UNNotificationPresentationOptions)?
@@ -60,6 +60,10 @@ public final class Pushctl {
     public func configure(_ configuration: PushctlConfiguration) {
         let store = PushctlStore(appGroupIdentifier: configuration.appGroupIdentifier)
         store.save(configuration: configuration)
+        for (category, urls) in unconfiguredActionURLs {
+            store.saveNotificationActionURLs(urls, category: category)
+        }
+        unconfiguredActionURLs.removeAll()
         self.store = store
         client = PushctlAPIClient(configuration: configuration, store: store)
         registrationStatus = store.isRegistered ? .registered : .unregistered
@@ -276,16 +280,22 @@ public final class Pushctl {
 
     func rememberNotificationActions(category: String, buttons: [PushctlNotificationButton]) {
         var urls: [String: URL] = [:]
-        for button in buttons where urls[button.id] == nil {
+        var seen: Set<String> = []
+        for button in buttons where !button.id.isEmpty && !button.text.isEmpty && seen.insert(button.id).inserted {
             urls[button.id] = button.url
         }
-        registeredActionURLs[category] = urls
+        if let store {
+            store.saveNotificationActionURLs(urls, category: category)
+        } else {
+            unconfiguredActionURLs[category] = urls
+        }
     }
 
     private func resolveRegisteredNotificationAction(_ event: PushctlNotificationActionEvent) -> PushctlNotificationActionEvent {
         guard event.actionURL == nil,
               let category = event.notification.categoryIdentifier,
-              let url = registeredActionURLs[category]?[event.actionId] else { return event }
+              let url = store?.notificationActionURL(category: category, actionId: event.actionId)
+                ?? unconfiguredActionURLs[category]?[event.actionId] else { return event }
         return PushctlNotificationActionEvent(
             notification: event.notification, actionId: event.actionId, inputText: event.inputText,
             actionURL: url, opensApp: event.opensApp

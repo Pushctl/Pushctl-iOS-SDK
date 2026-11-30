@@ -60,6 +60,25 @@ final class PushctlStore: @unchecked Sendable {
         }
     }
 
+    func saveNotificationActionURLs(_ urls: [String: URL], category: String) {
+        lock.withLock {
+            let key = Keys.notificationActionURLs(category: category)
+            if urls.isEmpty {
+                defaults.removeObject(forKey: key)
+            } else {
+                defaults.set(urls.mapValues(\.absoluteString), forKey: key)
+            }
+        }
+    }
+
+    func notificationActionURL(category: String, actionId: String) -> URL? {
+        lock.withLock {
+            let urls = defaults.dictionary(forKey: Keys.notificationActionURLs(category: category)) as? [String: String]
+            guard let url = urls?[actionId] else { return nil }
+            return URL(string: url)
+        }
+    }
+
     func enqueue(_ event: [String: Any]) {
         lock.withLock {
             var events = defaults.array(forKey: Keys.events) as? [[String: Any]] ?? []
@@ -93,5 +112,9 @@ final class PushctlStore: @unchecked Sendable {
         static let apiURL = "com.pushctl.api_url"
         static let appGroupIdentifier = "com.pushctl.app_group_identifier"
         static let events = "com.pushctl.events"
+
+        static func notificationActionURLs(category: String) -> String {
+            "com.pushctl.notification_action_urls.\(category)"
+        }
     }
 }

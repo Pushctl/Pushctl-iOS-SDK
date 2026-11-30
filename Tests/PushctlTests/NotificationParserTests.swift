@@ -97,6 +97,33 @@ final class NotificationParserTests: XCTestCase {
         XCTAssertNil((firstTap["metadata"] as? [String: String])?["input_text"])
     }
 
+    func testRegisteredActionURLsSurviveRestartAndRespectReplacements() throws {
+        let suite = "com.pushctl.tests.\(UUID().uuidString)"
+        let otherSuite = "com.pushctl.tests.\(UUID().uuidString)"
+        defer {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            UserDefaults(suiteName: otherSuite)?.removePersistentDomain(forName: otherSuite)
+        }
+        let firstStore = PushctlStore(appGroupIdentifier: suite)
+        let open = try XCTUnwrap(URL(string: "myapp://order"))
+        let reply = try XCTUnwrap(URL(string: "myapp://reply"))
+        firstStore.saveNotificationActionURLs(["open": open, "reply": reply], category: "ORDERS")
+        firstStore.saveNotificationActionURLs(["open": reply], category: "MESSAGES")
+
+        let reopenedStore = PushctlStore(appGroupIdentifier: suite)
+        XCTAssertEqual(reopenedStore.notificationActionURL(category: "ORDERS", actionId: "open"), open)
+        XCTAssertEqual(reopenedStore.notificationActionURL(category: "ORDERS", actionId: "reply"), reply)
+        XCTAssertNil(PushctlStore(appGroupIdentifier: otherSuite).notificationActionURL(category: "ORDERS", actionId: "open"))
+
+        reopenedStore.saveNotificationActionURLs(["open": reply], category: "ORDERS")
+        XCTAssertEqual(firstStore.notificationActionURL(category: "ORDERS", actionId: "open"), reply)
+        XCTAssertNil(firstStore.notificationActionURL(category: "ORDERS", actionId: "reply"))
+
+        reopenedStore.saveNotificationActionURLs([:], category: "ORDERS")
+        XCTAssertNil(firstStore.notificationActionURL(category: "ORDERS", actionId: "open"))
+        XCTAssertEqual(firstStore.notificationActionURL(category: "MESSAGES", actionId: "open"), reply)
+    }
+
     @MainActor
     func testRetainsOpenAndActionEventsUntilListenerRegistration() async throws {
         let notification = try XCTUnwrap(PushctlNotificationParser.parse([

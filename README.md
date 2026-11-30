@@ -110,7 +110,7 @@ await Pushctl.shared.registerNotificationCategory(
 )
 ```
 
-Select `ORDER_READY` as the iOS category when sending. `registerNotificationCategories` also accepts app-defined `UNNotificationCategory` values, including native category options. On iOS 15+, use `sf:cart` for an SF Symbol icon or use a bundled image name. Open and action events buffer in memory until the corresponding listener is attached. Pushctl reports the action ID in delivery analytics. Reply text is only available to your app callbacks.
+Select `ORDER_READY` as the iOS category when sending. `registerNotificationCategories` also accepts app-defined `UNNotificationCategory` values, including native category options. On iOS 15+, use `sf:cart` for an SF Symbol icon or use a bundled image name. The SDK stores configured button URLs so they are available when a tap launches a terminated app. Open and action events buffer in memory until the corresponding listener is attached. Pushctl reports the action ID in delivery analytics. Reply text is only available to your app callbacks.
 
 Use `notificationPresentationOptions` to choose native foreground presentation options, or return `[]` to suppress foreground presentation. `PushctlNotification` includes the system-resolved title, subtitle, body, badge, and grouping fields. `customData` retains JSON types and `apns` exposes the `aps` dictionary. The existing `data` string map remains available.
 
