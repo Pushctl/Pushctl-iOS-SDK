@@ -12,7 +12,7 @@ open class PushctlNotificationServiceExtension: UNNotificationServiceExtension {
     ) {
         guard let content = request.content.mutableCopy() as? UNMutableNotificationContent,
               let notification = PushctlNotificationParser.parse(request.content) else {
-            contentHandler(request.content)
+            Completion(content: request.content, handler: contentHandler).deliver()
             return
         }
 
@@ -58,6 +58,19 @@ open class PushctlNotificationServiceExtension: UNNotificationServiceExtension {
             store.enqueue(PushctlEventFactory.make(type: .displayed, notification: notification, store: store))
             Task { await client.flush() }
             handler(content)
+        }
+    }
+
+    private struct Completion: @unchecked Sendable {
+        let content: UNNotificationContent
+        let handler: (UNNotificationContent) -> Void
+
+        func deliver() {
+            if Thread.isMainThread {
+                handler(content)
+            } else {
+                DispatchQueue.main.async { handler(content) }
+            }
         }
     }
 
@@ -108,7 +121,7 @@ open class PushctlNotificationServiceExtension: UNNotificationServiceExtension {
                 work = nil
                 return completion
             }
-            completion?(content)
+            if let completion { Completion(content: content, handler: completion).deliver() }
         }
     }
 }

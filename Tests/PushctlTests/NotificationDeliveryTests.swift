@@ -82,6 +82,26 @@ final class NotificationDeliveryTests: XCTestCase {
 
         await fulfillment(of: [completion], timeout: 1)
     }
+
+    func testServiceExtensionReturnsContentOnMainQueueFromAWorker() async {
+        let completion = expectation(description: "Content is returned on the main queue")
+
+        DispatchQueue.global().async {
+            let service = PushctlNotificationServiceExtension()
+            let content = UNMutableNotificationContent()
+            content.title = "Order ready"
+            content.userInfo = ["_push": ["notification_id": "notification-1", "delivery_id": "delivery-1"]]
+            let request = UNNotificationRequest(identifier: "worker-1", content: content, trigger: nil)
+
+            service.didReceive(request) { result in
+                XCTAssertTrue(Thread.isMainThread)
+                XCTAssertEqual(result.title, "Order ready")
+                completion.fulfill()
+            }
+        }
+
+        await fulfillment(of: [completion], timeout: 1)
+    }
 }
 
 private final class ExampleNotificationService: PushctlNotificationServiceExtension {
