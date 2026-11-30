@@ -353,28 +353,34 @@ final class PushctlNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
-        guard let parsed = PushctlNotificationParser.parse(response.notification.request.content) else { return }
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+    ) {
+        let parsed = PushctlNotificationParser.parse(response.notification.request.content)
         let actionId = response.actionIdentifier
-        switch actionId {
-        case UNNotificationDismissActionIdentifier:
-            await owner?.report(.dismissed, notification: parsed)
-        case UNNotificationDefaultActionIdentifier:
-            await owner?.didOpenNotification(parsed)
-        default:
-            let input = (response as? UNTextInputNotificationResponse)?.userText
-            let action = await center.notificationCategories()
-                .first { $0.identifier == parsed.categoryIdentifier }?
-                .actions.first { $0.identifier == actionId }
-            let event = PushctlNotificationActionEvent(
-                notification: parsed,
-                actionId: actionId,
-                inputText: input,
-                actionURL: parsed.buttons.first { $0.id == actionId }?.url,
-                opensApp: action.map { $0.options.contains(.foreground) }
-            )
-            await owner?.didSelectNotificationAction(event)
+        let input = (response as? UNTextInputNotificationResponse)?.userText
+        Task { @MainActor [weak self] in
+            // UIKit restores the app's launch state in this completion and requires the main queue.
+            defer { completionHandler() }
+            guard let parsed, let owner = self?.owner else { return }
+            switch actionId {
+            case UNNotificationDismissActionIdentifier:
+                owner.report(.dismissed, notification: parsed)
+            case UNNotificationDefaultActionIdentifier:
+                owner.didOpenNotification(parsed)
+            default:
+                let action = await center.notificationCategories()
+                    .first { $0.identifier == parsed.categoryIdentifier }?
+                    .actions.first { $0.identifier == actionId }
+                let event = PushctlNotificationActionEvent(
+                    notification: parsed,
+                    actionId: actionId,
+                    inputText: input,
+                    actionURL: parsed.buttons.first { $0.id == actionId }?.url,
+                    opensApp: action.map { $0.options.contains(.foreground) }
+                )
+                await owner.didSelectNotificationAction(event)
+            }
         }
     }
 }
