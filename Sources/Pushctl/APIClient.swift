@@ -81,7 +81,7 @@ actor PushctlAPIClient {
         }
         request.setValue("Bearer \(configuration.applicationKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("Pushctl-iOS/0.3.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("Pushctl-iOS/0.4.0", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {

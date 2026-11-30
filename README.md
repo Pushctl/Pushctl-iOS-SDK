@@ -6,12 +6,12 @@ Create a **Client** token in Pushctl for the mobile app. Never embed a Full or S
 
 ## Install
 
-In Xcode, add `https://github.com/Pushctl/Pushctl-iOS-SDK.git` as a package dependency, select a version from `0.3.0`, and add the `Pushctl` product to your app target.
+In Xcode, add `https://github.com/Pushctl/Pushctl-iOS-SDK.git` as a package dependency, select a version from `0.4.0`, and add the `Pushctl` product to your app target.
 
 With CocoaPods, add the public pod and install it:
 
 ```ruby
-pod 'Pushctl', '~> 0.3.0'
+pod 'Pushctl', '~> 0.4.0'
 ```
 
 ```shell
@@ -175,6 +175,6 @@ For self-hosting, pass `apiURL: URL(string: "https://push.example.com/api/v1")!`
 Update `Pushctl.podspec` and the SDK version metadata to the intended version, then push the matching semantic-version tag. The workflow tests SwiftPM, the iOS build, and the podspec; it publishes to CocoaPods when `COCOAPODS_TRUNK_TOKEN` is configured.
 
 ```shell
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```

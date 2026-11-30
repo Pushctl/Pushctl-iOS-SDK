@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name = 'Pushctl'
-  s.version = '0.3.0'
+  s.version = '0.4.0'
   s.summary = 'Push notifications and delivery analytics for iOS'
   s.license = 'MIT'
   s.homepage = 'https://github.com/Pushctl/Pushctl-iOS-SDK'
