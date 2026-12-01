@@ -216,7 +216,7 @@ final class NotificationParserTests: XCTestCase {
     @MainActor
     func testNativeCategoryBuildsOptionsAndActions() throws {
         let options: UNNotificationCategoryOptions = [
-            .customDismissAction, .allowInCarPlay, .hiddenPreviewsShowTitle, .hiddenPreviewsShowSubtitle,
+            .customDismissAction, .hiddenPreviewsShowTitle, .hiddenPreviewsShowSubtitle,
         ]
         let category = PushctlNotificationCategories.makeCategory(
             identifier: "ORDERS",

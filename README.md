@@ -31,6 +31,8 @@ struct ExampleApp: App {
 }
 ```
 
+For self-hosting, pass `apiURL: URL(string: "https://push.example.com/api/v1")!` when initializing.
+
 Request notification permission at an appropriate point in your UI:
 
 ```swift
@@ -112,7 +114,7 @@ await Pushctl.shared.registerNotificationCategory(
 
 Select `ORDER_READY` as the iOS category when sending. On iOS 15+, use `sf:cart` for an SF Symbol icon or use a bundled image name. The SDK stores configured button URLs so they are available when a tap launches a terminated app. Open and action events buffer in memory until the corresponding listener is attached. Pushctl reports the action ID in delivery analytics. Reply text is only available to your app callbacks.
 
-Use the `options` overload to configure an iOS category with Pushctl buttons. Pass any `UNNotificationCategoryOptions`, including `.customDismissAction`, `.allowInCarPlay`, `.hiddenPreviewsShowTitle`, and `.hiddenPreviewsShowSubtitle`. You can also supply `intentIdentifiers`, `hiddenPreviewsBodyPlaceholder`, and `categorySummaryFormat`. iOS uses the category options alongside the device settings and app capabilities. The `customDismissAction` overload remains available when you only need dismissal handling. Pass app-defined `UNNotificationCategory` values directly to `registerNotificationCategories`. [Apple notification category options](https://developer.apple.com/documentation/usernotifications/unnotificationcategoryoptions)
+Use the `options` overload to configure an iOS category with Pushctl buttons. The overload accepts Apple's `UNNotificationCategoryOptions`, including `.customDismissAction`, `.hiddenPreviewsShowTitle`, and `.hiddenPreviewsShowSubtitle`. You can also supply `intentIdentifiers`, `hiddenPreviewsBodyPlaceholder`, and `categorySummaryFormat`. iOS uses the category options alongside the device settings and app capabilities. The `customDismissAction` overload remains available when you only need dismissal handling. Pass app-defined `UNNotificationCategory` values directly to `registerNotificationCategories`. [Apple notification category options](https://developer.apple.com/documentation/usernotifications/unnotificationcategoryoptions)
 
 ```swift
 await Pushctl.shared.registerNotificationCategory(
@@ -164,87 +166,6 @@ Pushctl.initialize(
 The extension runs on mutable alert payloads and returns the alert even if a download fails. An explicit iOS category keeps its app-registered actions. Without a category, the extension registers the per-message actions and leaves the app's other categories in place. A subclass can override `customizeNotification` to make additional native content changes.
 
 The App Group lets the extension share Pushctl registration and report `received` and `displayed` delivery events. The SDK reports when it hands off content for presentation. Lifecycle event IDs are deterministic per installation, delivery, and event type so the API can combine app and extension observations. Separate user action taps have separate event IDs.
-
-## Live Activities and other APNs targets
-
-Configure ActivityKit and a Widget Extension in your app. On iOS 16.1+, start the token observer during app launch, including background launches. Supply a push-to-start target ID to upload that token on iOS 17.2 and later.
-
-```swift
-let observation = Pushctl.shared.observeLiveActivities(
-    of: PickupAttributes.self,
-    pushToStartTargetId: "pickup-start",
-    onRegistration: { target in
-        print("Registered Pushctl target \(target.id)")
-    }
-)
-```
-
-Keep the task and cancel it when observation should stop. The SDK registers current and rotated activity tokens and removes an update target when its observed activity ends or is dismissed. Use `observeLiveActivity` to associate an individual activity with a custom target ID.
-
-For other supported APNs capabilities, forward tokens from the corresponding native framework using `registerPushTarget(_:targetId:identifier:)`. Forward replacements with the same target ID and call `removePushTarget(targetId:)` when the capability invalidates the token. APNs entitlements, extensions, and app-specific callbacks are still configured in the app.
-
-For self-hosting, pass `apiURL: URL(string: "https://push.example.com/api/v1")!`.
-
-## Now Playing remote sessions
-
-On iOS 27 and later, use `.nowPlayingStart` for the app's push-to-start token and `.nowPlayingUpdate` for each session's update and end token. Build the native app and its remote media extension with the iOS 27 SDK. See [Apple's remote media session guide](https://developer.apple.com/documentation/nowplaying/publishing-remote-media-sessions) for the extension, session attributes, and playback commands.
-
-In the containing app, initialize Pushctl with the App Group shared by the app and the remote media extension. After the app has registered its installation, run this observer with your `RemoteMediaSessionAttributes` type.
-
-```swift
-import NowPlaying
-import Pushctl
-
-@available(iOS 27, *)
-@MainActor
-func observeNowPlayingStartTokens<Attributes: RemoteMediaSessionAttributes>(
-    for _: Attributes.Type,
-    targetId: String,
-    onRegistration: (PushctlPushTarget) -> Void
-) async throws {
-    let pushctl = Pushctl.shared
-    try await pushctl.waitForRegistration()
-    let updates = RemoteMediaSession<Attributes>.pushToStartTokenUpdates
-
-    if let token = RemoteMediaSession<Attributes>.pushToStartToken {
-        onRegistration(try await pushctl.registerPushTarget(.nowPlayingStart, targetId: targetId, identifier: token))
-    }
-    for await token in updates {
-        try Task.checkCancellation()
-        onRegistration(try await pushctl.registerPushTarget(.nowPlayingStart, targetId: targetId, identifier: token))
-    }
-}
-```
-
-From the remote media extension, use the shared installation to register the current session token and its replacements. The registrar reads app configuration and registration from the App Group and works in an extension process.
-
-```swift
-import NowPlaying
-import Pushctl
-
-@available(iOS 27, *)
-@MainActor
-func observeNowPlayingUpdateTokens<Session: RemoteMediaSessionRepresentable>(
-    for session: Session,
-    targetId: String,
-    onRegistration: (PushctlPushTarget) -> Void
-) async throws {
-    let registrar = try PushctlPushTargetRegistrar(appGroupIdentifier: "group.com.example.app.pushctl")
-    let updates = session.pushTokenUpdates
-
-    if let token = session.pushToken {
-        onRegistration(try await registrar.registerPushTarget(.nowPlayingUpdate, targetId: targetId, identifier: token))
-    }
-    for await token in updates {
-        try Task.checkCancellation()
-        onRegistration(try await registrar.registerPushTarget(.nowPlayingUpdate, targetId: targetId, identifier: token))
-    }
-}
-```
-
-Keep the observation tasks while they are needed. Handle registration errors so observation can restart and send the latest token. Choose stable URL-safe target IDs for each start stream and each active session. Store the returned `PushctlPushTarget.id` on your server to address the registered target. When a session ends, cancel its observer, await its completion, and call the registrar's `removePushTarget(targetId:)` for that session.
-
-Apple lists an [iOS 27 issue with Now Playing token environments](https://developer.apple.com/documentation/ios-ipados-release-notes/ios-ipados-27-release-notes) for which both token types use production APNs even with the development entitlement. Use the production APNs environment when testing on affected versions.
 
 ## Optional Firebase Cloud Messaging
 

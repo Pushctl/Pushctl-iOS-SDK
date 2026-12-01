@@ -319,33 +319,6 @@ public final class Pushctl {
         store.externalUserId = nil
     }
 
-    @discardableResult
-    public func registerPushTarget(
-        _ type: PushctlPushTargetType,
-        targetId: String,
-        identifier: Data
-    ) async throws -> PushctlPushTarget {
-        try await pushTargetRegistrar().registerPushTarget(type, targetId: targetId, identifier: identifier)
-    }
-
-    @discardableResult
-    public func registerPushTarget(
-        _ type: PushctlPushTargetType,
-        targetId: String,
-        identifier: String
-    ) async throws -> PushctlPushTarget {
-        try await pushTargetRegistrar().registerPushTarget(type, targetId: targetId, identifier: identifier)
-    }
-
-    public func removePushTarget(targetId: String) async throws {
-        try await pushTargetRegistrar().removePushTarget(targetId: targetId)
-    }
-
-    private func pushTargetRegistrar() throws -> PushctlPushTargetRegistrar {
-        guard let store, let client else { throw PushctlRegistrationError.notInitialized }
-        return PushctlPushTargetRegistrar(store: store, client: client)
-    }
-
     public var subscriptionState: PushctlSubscriptionState? {
         guard let store else { return nil }
         return PushctlSubscriptionState(
