@@ -27,6 +27,8 @@ jobs:
       - name: Verify podspec version
         run: grep -Fq "s.version = '$RELEASE_VERSION'" Pushctl.podspec
 
+      # CocoaPods trunk is read-only since 2 December 2026, so new versions can no longer be pushed there.
+      # The podspec is still linted because CocoaPods users install the pod from this repository's tag.
       - name: Lint podspec
         run: pod spec lint Pushctl.podspec
 
@@ -35,12 +37,6 @@ jobs:
 
       - name: Build for iOS
         run: xcodebuild -scheme Pushctl -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
-
-      - name: Publish to CocoaPods
-        if: env.COCOAPODS_TRUNK_TOKEN != ''
-        run: pod trunk push Pushctl.podspec
-        env:
-          COCOAPODS_TRUNK_TOKEN: ${{ secrets.COCOAPODS_TRUNK_TOKEN }}
 
       - name: Create GitHub release
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"

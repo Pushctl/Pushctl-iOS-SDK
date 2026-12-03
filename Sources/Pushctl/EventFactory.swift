@@ -8,7 +8,7 @@ enum PushctlEventFactory {
         store: PushctlStore,
         actionId: String? = nil
     ) -> [String: Any] {
-        var metadata = ["sdk": "ios", "sdk_version": "0.4.0"]
+        var metadata = ["sdk": "ios", "sdk_version": "0.5.0"]
         if let actionId { metadata["action_id"] = actionId }
         return [
             "event_id": type == .actioned ? UUID().uuidString.lowercased() : deterministicUUID("\(store.installationId):\(notification.deliveryId):\(type.rawValue)"),

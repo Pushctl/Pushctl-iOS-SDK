@@ -3,6 +3,7 @@ import Foundation
 final class PushctlStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let lock = NSLock()
+    static let maximumQueuedEvents = 500
 
     init(appGroupIdentifier: String? = nil) {
         defaults = appGroupIdentifier.flatMap(UserDefaults.init(suiteName:)) ?? .standard
@@ -99,7 +100,8 @@ final class PushctlStore: @unchecked Sendable {
             let eventId = event["event_id"] as? String
             if !events.contains(where: { $0["event_id"] as? String == eventId }) {
                 events.append(event)
-                defaults.set(events, forKey: Keys.events)
+                // Delivery analytics are best effort: keep a bounded backlog when the API is unreachable for long.
+                defaults.set(Array(events.suffix(Self.maximumQueuedEvents)), forKey: Keys.events)
             }
         }
     }

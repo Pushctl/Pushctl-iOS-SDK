@@ -6,12 +6,12 @@ Create a **Client** token in Pushctl for the mobile app. Never embed a Full or S
 
 ## Install
 
-In Xcode, add `https://github.com/Pushctl/Pushctl-iOS-SDK.git` as a package dependency, select a version from `0.4.0`, and add the `Pushctl` product to your app target.
+In Xcode, add `https://github.com/Pushctl/Pushctl-iOS-SDK.git` as a package dependency, select a version from `0.5.0`, and add the `Pushctl` product to your app target.
 
-With CocoaPods, add the public pod and install it:
+With CocoaPods, install the pod from this repository's release tag. CocoaPods trunk became read-only on 2 December 2026, so versions after 0.4.0 are not published there:
 
 ```ruby
-pod 'Pushctl', '~> 0.4.0'
+pod 'Pushctl', :git => 'https://github.com/Pushctl/Pushctl-iOS-SDK.git', :tag => 'v0.5.0'
 ```
 
 ```shell
@@ -57,7 +57,12 @@ func application(
 }
 ```
 
-Wait for the APNs token to be confirmed by the Pushctl API before disabling another notification provider. This throws on APNs/API failure or when no token arrives before the timeout:
+Pushctl never blocks app launch. Registration, login and delivery events run in the background, and the SDK keeps working when the Pushctl API is unavailable:
+
+- A confirmed installation stays registered while the API is unreachable. Registration is retried with backoff.
+- Delivery events are queued (up to 500) and sent once the API is reachable again. An event the API rejects is dropped instead of holding up the queue.
+
+Don't wait for registration during launch. Use `waitForRegistration()` only for work that needs a confirmed installation, such as disabling another notification provider. It throws on APNs or API failure, or when no token arrives before the timeout. A timeout ends only that wait; registration continues:
 
 ```swift
 try await Pushctl.shared.waitForRegistration()
@@ -74,7 +79,7 @@ Pushctl.shared.registrationFailed = { error in
 }
 ```
 
-Associate the confirmed installation with your signed-in user and handle opens. Login and logout now finish only after the API accepts the change and propagate errors to the caller:
+Associate the installation with your signed-in user and handle opens. Login and logout throw when the API could not confirm the change. Pushctl keeps the user locally and applies it at the next successful registration, unless the API refused it, so treat the error as non-fatal:
 
 ```swift
 try await Pushctl.shared.login(user.id)
@@ -222,9 +227,9 @@ If you used the Firebase `populateNotificationContent` helper alongside Pushctl 
 
 ## Releasing
 
-Update `Pushctl.podspec` and the SDK version metadata to the intended version, then push the matching semantic-version tag. The workflow tests SwiftPM, the iOS build, and the podspec; it publishes to CocoaPods when `COCOAPODS_TRUNK_TOKEN` is configured.
+Update `Pushctl.podspec` and the SDK version metadata to the intended version, then push the matching semantic-version tag. The workflow tests SwiftPM, the iOS build, and the podspec, and creates the GitHub release. Swift Package Manager and CocoaPods (`:git`/`:tag`) both resolve versions from the tag; nothing is pushed to CocoaPods trunk, which is read-only.
 
 ```shell
-git tag v0.4.0
-git push origin v0.4.0
+git tag v0.5.0
+git push origin v0.5.0
 ```

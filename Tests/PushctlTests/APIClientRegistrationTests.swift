@@ -13,7 +13,7 @@ final class APIClientRegistrationTests: XCTestCase {
         URLProtocolStub.handler = { request in
             XCTAssertEqual(request.httpMethod, "PUT")
             XCTAssertTrue(request.url?.path.contains("/installations/") == true)
-            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "Pushctl-iOS/0.4.0")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "Pushctl-iOS/0.5.0")
             let body = try Self.jsonBody(request)
             let device = body["device"] as? [String: Any]
             XCTAssertEqual(device?["capabilities"] as? [String], ["notification_options_v1"])
@@ -160,6 +160,97 @@ final class APIClientRegistrationTests: XCTestCase {
         }
     }
 
+    func testRejectedEventDoesNotBlockTheQueue() async throws {
+        let suite = "com.pushctl.tests.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let store = PushctlStore(appGroupIdentifier: suite)
+        store.enqueue(["event_id": "rejected"])
+        store.enqueue(["event_id": "accepted"])
+        URLProtocolStub.handler = { request in
+            let body = try Self.jsonBody(request)
+            return Self.respond(to: request, statusCode: body["event_id"] as? String == "rejected" ? 422 : 202)
+        }
+
+        await makeClient(store: store, suite: suite).flush()
+
+        XCTAssertTrue(store.queuedEvents().isEmpty)
+    }
+
+    func testUnreachableAPIKeepsQueuedEvents() async throws {
+        let suite = "com.pushctl.tests.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let store = PushctlStore(appGroupIdentifier: suite)
+        store.enqueue(["event_id": "first"])
+        store.enqueue(["event_id": "second"])
+        URLProtocolStub.handler = { _ in throw URLError(.cannotConnectToHost) }
+
+        await makeClient(store: store, suite: suite).flush()
+
+        XCTAssertEqual(store.queuedEvents().count, 2)
+    }
+
+    func testEventQueueIsBounded() {
+        let suite = "com.pushctl.tests.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let store = PushctlStore(appGroupIdentifier: suite)
+        for index in 0..<510 { store.enqueue(["event_id": "event-\(index)"]) }
+
+        let events = store.queuedEvents()
+        XCTAssertEqual(events.count, PushctlStore.maximumQueuedEvents)
+        XCTAssertEqual(events.first?["event_id"] as? String, "event-10")
+    }
+
+    func testOnlyRefusedRequestsArePermanentFailures() {
+        for status in [401, 403, 408, 429, 500, 502, 503] {
+            XCTAssertFalse(PushctlAPIClient.isPermanentFailure(PushctlAPIError(statusCode: status, response: "")), "HTTP \(status)")
+        }
+        for status in [400, 404, 409, 422] {
+            XCTAssertTrue(PushctlAPIClient.isPermanentFailure(PushctlAPIError(statusCode: status, response: "")), "HTTP \(status)")
+        }
+        XCTAssertFalse(PushctlAPIClient.isPermanentFailure(URLError(.timedOut)))
+    }
+
+    @MainActor
+    func testUnreachableAPIKeepsConfirmedRegistration() async throws {
+        let suite = "com.pushctl.tests.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        URLProtocolStub.handler = { request in Self.respond(to: request) }
+        let sdk = makeSDK(suite: suite)
+        try await sdk.register(token: "apns-token")
+        XCTAssertEqual(sdk.subscriptionState?.isRegistered, true)
+
+        URLProtocolStub.handler = { _ in throw URLError(.cannotConnectToHost) }
+        do {
+            try await sdk.register(token: "apns-token")
+            XCTFail("Expected the request to fail")
+        } catch {}
+
+        XCTAssertEqual(sdk.subscriptionState?.isRegistered, true)
+        try await sdk.waitForRegistration(timeout: 0.1)
+        do {
+            try await sdk.login("user-1")
+            XCTFail("Expected login to report the unreachable API")
+        } catch {}
+        XCTAssertEqual(sdk.subscriptionState?.externalUserId, "user-1")
+    }
+
+    @MainActor
+    func testRefusedRegistrationFails() async throws {
+        let suite = "com.pushctl.tests.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        URLProtocolStub.handler = { request in Self.respond(to: request) }
+        let sdk = makeSDK(suite: suite)
+        try await sdk.register(token: "apns-token")
+
+        URLProtocolStub.handler = { request in Self.respond(to: request, statusCode: 422) }
+        do {
+            try await sdk.register(token: "apns-token")
+            XCTFail("Expected the request to fail")
+        } catch {}
+
+        XCTAssertEqual(sdk.subscriptionState?.registrationStatus, .failed)
+    }
+
     private static func jsonBody(_ request: URLRequest) throws -> [String: Any] {
         if let body = request.httpBody {
             return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
@@ -179,8 +270,11 @@ final class APIClientRegistrationTests: XCTestCase {
 
     private func makeClient() -> PushctlAPIClient {
         let suite = "com.pushctl.tests.\(UUID().uuidString)"
-        let store = PushctlStore(appGroupIdentifier: suite)
-        return PushctlAPIClient(
+        return makeClient(store: PushctlStore(appGroupIdentifier: suite), suite: suite)
+    }
+
+    private func makeClient(store: PushctlStore, suite: String) -> PushctlAPIClient {
+        PushctlAPIClient(
             configuration: PushctlConfiguration(
                 applicationKey: "push_test_key",
                 apiURL: URL(string: "http://localhost/api/v1")!,

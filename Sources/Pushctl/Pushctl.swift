@@ -40,6 +40,8 @@ public final class Pushctl {
     private var registrationStatus: PushctlRegistrationStatus = .unregistered
     private var lastRegistrationError: Error?
     private var registrationWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    private var registrationRetryDelay = PushctlAPIClient.initialRetryDelay
+    private var registrationRetryTask: Task<Void, Never>?
     private var pendingOpens: [PushctlNotification] = []
     private var pendingActions: [PushctlNotificationActionEvent] = []
     private var unconfiguredActionURLs: [String: [String: URL]] = [:]
@@ -84,8 +86,9 @@ public final class Pushctl {
         UNUserNotificationCenter.current().delegate = notificationDelegate
         UIApplication.shared.registerForRemoteNotifications()
 #endif
+        // Nothing here waits for the network: the app launches the same whether or not the API is reachable.
         Task {
-            await syncPermission()
+            _ = await refreshPermission()
             await restoreInstallation()
         }
     }
@@ -105,7 +108,7 @@ public final class Pushctl {
         let savedToken = store.pushToken
 
         return { [weak self] in
-            await client.flush()
+            Task { await client.flush() }
             if let self, self.client === client, let savedToken, store.pushToken == savedToken {
                 try? await register(token: savedToken)
             }
@@ -170,6 +173,7 @@ public final class Pushctl {
         if store.pushToken != token {
             store.isRegistered = false
             registrationGeneration = UUID()
+            registrationRetryDelay = PushctlAPIClient.initialRetryDelay
         }
         store.pushToken = token
         try await synchronizeRegistration(store: store, client: client, announcesAPNs: true)
@@ -231,10 +235,15 @@ public final class Pushctl {
                 }
             } catch {
                 if self.client === client, registrationGeneration == generation, lastRegistrationRequest == request {
-                    if store.isRegistered && (!announcesAPNs || fcmRegistration != nil) {
+                    let refused = PushctlAPIClient.isPermanentFailure(error)
+                    if !refused {
+                        scheduleRegistrationRetry(store: store, client: client, announcesAPNs: announcesAPNs)
+                    }
+                    // A confirmed installation stays registered while the API is unavailable.
+                    if store.isRegistered && (!refused || !announcesAPNs || fcmRegistration != nil) {
                         registrationStatus = .registered
                     } else {
-                        store.isRegistered = false
+                        if refused { store.isRegistered = false }
                         registrationStatus = .failed
                         lastRegistrationError = error
                         resumeRegistrationWaiters(throwing: error)
@@ -249,6 +258,7 @@ public final class Pushctl {
                 store.isRegistered = true
                 registrationStatus = .registered
                 lastRegistrationError = nil
+                registrationRetryDelay = PushctlAPIClient.initialRetryDelay
                 resumeRegistrationWaiters()
                 if (announcesAPNs || newlyRegistered), let state = subscriptionState {
                     subscriptionRegistered?(state)
@@ -258,6 +268,18 @@ public final class Pushctl {
         }
         registrationTask = registration
         try await registration.value
+    }
+
+    private func scheduleRegistrationRetry(store: PushctlStore, client: PushctlAPIClient, announcesAPNs: Bool) {
+        let delay = registrationRetryDelay
+        registrationRetryDelay = min(delay * 2, PushctlAPIClient.maximumRetryDelay)
+        let generation = registrationGeneration
+        registrationRetryTask?.cancel()
+        registrationRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.client === client, self.registrationGeneration == generation else { return }
+            try? await self.synchronizeRegistration(store: store, client: client, announcesAPNs: announcesAPNs)
+        }
     }
 
     public func waitForRegistration(timeout: TimeInterval = 15) async throws {
@@ -301,22 +323,34 @@ public final class Pushctl {
         guard let store, let client else {
             throw PushctlRegistrationError.notInitialized
         }
-        guard store.isRegistered else {
-            throw PushctlRegistrationError.notRegistered
-        }
-        try await client.update(["user_id": externalUserId])
-        store.externalUserId = externalUserId
+        try await changeExternalUserId(externalUserId, store: store, client: client)
     }
 
     public func logout() async throws {
         guard let store, let client else {
             throw PushctlRegistrationError.notInitialized
         }
+        try await changeExternalUserId(nil, store: store, client: client)
+    }
+
+    /// Every registration request carries the saved user, so a change that cannot reach the API now is still
+    /// applied at the next successful registration. Only a change the API refuses is discarded.
+    private func changeExternalUserId(_ externalUserId: String?, store: PushctlStore, client: PushctlAPIClient) async throws {
         guard store.isRegistered else {
+            store.externalUserId = externalUserId
             throw PushctlRegistrationError.notRegistered
         }
-        try await client.update(["user_id": NSNull()])
-        store.externalUserId = nil
+        do {
+            if let externalUserId {
+                try await client.update(["user_id": externalUserId])
+            } else {
+                try await client.update(["user_id": NSNull()])
+            }
+        } catch {
+            if !PushctlAPIClient.isPermanentFailure(error) { store.externalUserId = externalUserId }
+            throw error
+        }
+        store.externalUserId = externalUserId
     }
 
     public var subscriptionState: PushctlSubscriptionState? {
@@ -383,9 +417,17 @@ public final class Pushctl {
         )
     }
 
+    /// Saves the current permission and sends it to the API in the background.
     private func syncPermission() async {
+        guard await refreshPermission(), let store, let client, store.isRegistered else { return }
+        let permission = store.permission
+        Task { try? await client.update(["permission": permission.rawValue]) }
+    }
+
+    /// Saves the current permission without any network request. Returns whether it changed.
+    private func refreshPermission() async -> Bool {
 #if os(iOS)
-        guard let store, let client else { return }
+        guard let store else { return false }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         let permission: PushctlPermission = switch settings.authorizationStatus {
         case .notDetermined: .notDetermined
@@ -395,18 +437,17 @@ public final class Pushctl {
         case .ephemeral: .ephemeral
         @unknown default: .unknown
         }
+        guard store.permission != permission else { return false }
         store.permission = permission
-        try? await client.update(["permission": permission.rawValue])
+        return true
+#else
+        return false
 #endif
     }
 
+    /// A timeout only ends this wait. Registration keeps retrying and the saved state is left intact.
     private func timeOutRegistrationWaiter(_ waiterId: UUID) {
-        guard registrationWaiters[waiterId] != nil else { return }
-        let error = PushctlRegistrationError.timedOut
-        registrationStatus = .failed
-        lastRegistrationError = error
-        registrationFailed?(error)
-        resumeRegistrationWaiters(throwing: error)
+        registrationWaiters.removeValue(forKey: waiterId)?.resume(throwing: PushctlRegistrationError.timedOut)
     }
 
     private func resumeRegistrationWaiters(throwing error: Error? = nil) {
