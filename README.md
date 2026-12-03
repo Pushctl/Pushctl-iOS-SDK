@@ -90,9 +90,11 @@ Pushctl.shared.notificationOpened = { notification in
 try await Pushctl.shared.logout()
 ```
 
-## App icon badge
+## App icon badge and Notification Center
 
 Pushctl resets the app icon badge to 0 whenever the app becomes active, including when it is already active at initialization. To manage the badge yourself, set `PushctlDisableBadgeClearing` to `YES` in the app's `Info.plist` or set `Pushctl.shared.clearsBadgeOnActivation = false` before initializing. Call `Pushctl.shared.clearBadge()` to reset it at any other time.
+
+Delivered notifications stay in Notification Center until the user removes them. Call `await Pushctl.shared.clearAllNotifications()` to remove the delivered Pushctl notifications and clear the badge. Notifications posted by the app itself or by other SDKs are left in place.
 
 ## Actions and foreground presentation
 

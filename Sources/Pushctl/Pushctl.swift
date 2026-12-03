@@ -157,6 +157,20 @@ public final class Pushctl {
         }
     }
 
+    /// Removes delivered Pushctl notifications from Notification Center and clears the app icon badge.
+    /// Notifications that the app or other SDKs posted stay in Notification Center.
+    @available(iOSApplicationExtension, unavailable, message: "Clear notifications from the containing app.")
+    public func clearAllNotifications() async {
+        let center = UNUserNotificationCenter.current()
+        let identifiers = await center.deliveredNotifications()
+            .filter { PushctlNotificationParser.parse($0.request.content) != nil }
+            .map(\.request.identifier)
+        if !identifiers.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
+        clearBadge()
+    }
+
     /// Clears the badge now if the app is already active (Capacitor initializes after launch) and on every later activation.
     @available(iOSApplicationExtension, unavailable)
     private func observeActivation() {
