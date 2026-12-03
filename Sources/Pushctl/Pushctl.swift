@@ -48,6 +48,10 @@ public final class Pushctl {
 #if os(iOS)
     private let notificationDelegate = PushctlNotificationDelegate()
     private var pendingSettingsOpens: [PushctlNotification?] = []
+    private var activationObserver: NSObjectProtocol?
+    /// Resets the app icon badge to 0 each time the app becomes active. Defaults to true unless the app's
+    /// `Info.plist` sets `PushctlDisableBadgeClearing` to `YES`.
+    public var clearsBadgeOnActivation = Bundle.main.object(forInfoDictionaryKey: "PushctlDisableBadgeClearing") as? Bool != true
     public var notificationPresentationOptions: ((PushctlNotification) -> UNNotificationPresentationOptions)?
     public var backgroundNotificationHandler: ((PushctlNotification) async -> UIBackgroundFetchResult)?
     /// Supplies the original APNs payload for host integrations such as Firebase Analytics.
@@ -85,6 +89,7 @@ public final class Pushctl {
         notificationDelegate.owner = self
         UNUserNotificationCenter.current().delegate = notificationDelegate
         UIApplication.shared.registerForRemoteNotifications()
+        observeActivation()
 #endif
         // Nothing here waits for the network: the app launches the same whether or not the API is reachable.
         Task {
@@ -140,6 +145,36 @@ public final class Pushctl {
         report(.received, notification: notification)
         notificationBackgroundReceived?(notification)
         return await backgroundNotificationHandler?(notification) ?? .noData
+    }
+
+    /// Sets the app icon badge to 0.
+    @available(iOSApplicationExtension, unavailable, message: "Clear the badge from the containing app.")
+    public func clearBadge() {
+        if #available(iOS 16.0, *) {
+            UNUserNotificationCenter.current().setBadgeCount(0, withCompletionHandler: nil)
+        } else {
+            UIApplication.shared.applicationIconBadgeNumber = 0
+        }
+    }
+
+    /// Clears the badge now if the app is already active (Capacitor initializes after launch) and on every later activation.
+    @available(iOSApplicationExtension, unavailable)
+    private func observeActivation() {
+        if activationObserver == nil {
+            activationObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.clearsBadgeOnActivation else { return }
+                    self.clearBadge()
+                }
+            }
+        }
+        if clearsBadgeOnActivation, UIApplication.shared.applicationState == .active {
+            clearBadge()
+        }
     }
 
     func didOpenNotificationSettings(_ notification: PushctlNotification?) {

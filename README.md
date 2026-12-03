@@ -6,12 +6,12 @@ Create a **Client** token in Pushctl for the mobile app. Never embed a Full or S
 
 ## Install
 
-In Xcode, add `https://github.com/Pushctl/Pushctl-iOS-SDK.git` as a package dependency, select a version from `0.5.0`, and add the `Pushctl` product to your app target.
+In Xcode, add `https://github.com/Pushctl/Pushctl-iOS-SDK.git` as a package dependency, select a version from `0.5.1`, and add the `Pushctl` product to your app target.
 
 With CocoaPods, install the pod from this repository's release tag. CocoaPods trunk became read-only on 2 December 2026, so versions after 0.4.0 are not published there:
 
 ```ruby
-pod 'Pushctl', :git => 'https://github.com/Pushctl/Pushctl-iOS-SDK.git', :tag => 'v0.5.0'
+pod 'Pushctl', :git => 'https://github.com/Pushctl/Pushctl-iOS-SDK.git', :tag => 'v0.5.1'
 ```
 
 ```shell
@@ -89,6 +89,10 @@ Pushctl.shared.notificationOpened = { notification in
 
 try await Pushctl.shared.logout()
 ```
+
+## App icon badge
+
+Pushctl resets the app icon badge to 0 whenever the app becomes active, including when it is already active at initialization. To manage the badge yourself, set `PushctlDisableBadgeClearing` to `YES` in the app's `Info.plist` or set `Pushctl.shared.clearsBadgeOnActivation = false` before initializing. Call `Pushctl.shared.clearBadge()` to reset it at any other time.
 
 ## Actions and foreground presentation
 
@@ -230,6 +234,6 @@ If you used the Firebase `populateNotificationContent` helper alongside Pushctl 
 Update `Pushctl.podspec` and the SDK version metadata to the intended version, then push the matching semantic-version tag. The workflow tests SwiftPM, the iOS build, and the podspec, and creates the GitHub release. Swift Package Manager and CocoaPods (`:git`/`:tag`) both resolve versions from the tag; nothing is pushed to CocoaPods trunk, which is read-only.
 
 ```shell
-git tag v0.5.0
-git push origin v0.5.0
+git tag v0.5.1
+git push origin v0.5.1
 ```

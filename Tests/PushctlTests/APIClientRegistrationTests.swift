@@ -13,7 +13,7 @@ final class APIClientRegistrationTests: XCTestCase {
         URLProtocolStub.handler = { request in
             XCTAssertEqual(request.httpMethod, "PUT")
             XCTAssertTrue(request.url?.path.contains("/installations/") == true)
-            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "Pushctl-iOS/0.5.0")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "Pushctl-iOS/0.5.1")
             let body = try Self.jsonBody(request)
             let device = body["device"] as? [String: Any]
             XCTAssertEqual(device?["capabilities"] as? [String], ["notification_options_v1"])
